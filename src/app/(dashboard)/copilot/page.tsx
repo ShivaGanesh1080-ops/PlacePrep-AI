@@ -134,10 +134,17 @@ function getFallbackSuggestions(content: string): string[] {
       "How to scale this architecture with read replicas and caching?",
     ];
   }
+  if (lower.includes("deadlock") || lower.includes("thread") || lower.includes("scheduling") || lower.includes("paging") || lower.includes("virtual memory")) {
+    return [
+      "How do the 4 Coffman deadlock conditions work?",
+      "Threads vs Processes: what memory is shared?",
+      "Compare FIFO vs LRU page replacement anomalies",
+    ];
+  }
   return [
-    "Can you provide a concrete interview-level example?",
-    "What would Google or Amazon interviewers ask next on this?",
-    "How does this behave under edge cases or high load?",
+    "Show a real interview-level example",
+    "What follow-up would FAANG ask next?",
+    "Walk through edge cases and bottlenecks",
   ];
 }
 
@@ -220,6 +227,8 @@ export default function CopilotPage() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
+  const [floatingSuggestions, setFloatingSuggestions] = useState<string[]>([]);
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [thinkingIdx, setThinkingIdx] = useState(0);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -228,6 +237,7 @@ export default function CopilotPage() {
   const [feedbackState, setFeedbackState] = useState<Record<number, "up" | "down">>({});
 
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -236,7 +246,9 @@ export default function CopilotPage() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    const nextHeight = Math.min(el.scrollHeight, 160);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 160 ? "auto" : "hidden";
   }, [input]);
 
   // Set default sidebar open state based on screen size on mount
@@ -282,9 +294,39 @@ export default function CopilotPage() {
     fetchConversations();
   }, []);
 
+  // Smooth scroll ONLY when message count changes or thinking starts;
+  // during active token streaming, snap only if near bottom without smooth animation (prevents UI shake).
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    if (streaming) {
+      const distanceFromBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distanceFromBottom < 180) {
+        container.scrollTop = container.scrollHeight;
+      }
+      return;
+    }
+
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: "smooth",
+    });
+  }, [messages.length, loading, streaming]);
+
+  // Snap smoothly while streaming tokens only if already near bottom
+  const latestMessageLength = messages[messages.length - 1]?.content?.length || 0;
+  useEffect(() => {
+    if (!streaming) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceFromBottom < 180) {
+      container.scrollTop = container.scrollHeight;
+    }
+  }, [latestMessageLength, streaming]);
 
   // Dynamic Thinking Rotator
   useEffect(() => {
@@ -298,9 +340,35 @@ export default function CopilotPage() {
     return () => clearInterval(timer);
   }, [loading]);
 
+  // Gemini-style delayed floating follow-up suggestions:
+  // Wait 2 seconds after the AI finishes replying, then smoothly float topic chips above the composer.
+  useEffect(() => {
+    if (loading || streaming || loadingMessages || suggestionsDismissed) return;
+    if (messages.length <= 1) return;
+
+    const lastMsg = messages[messages.length - 1];
+    if (!lastMsg || lastMsg.role !== "assistant" || !lastMsg.content.trim()) return;
+
+    const parsed = parseMessageContent(lastMsg.content);
+    const nextChips =
+      parsed.suggestions.length > 0
+        ? parsed.suggestions
+        : getFallbackSuggestions(parsed.text || lastMsg.content);
+
+    if (nextChips.length === 0) return;
+
+    const timer = setTimeout(() => {
+      setFloatingSuggestions(nextChips);
+    }, 2000);
+
+    return () => clearTimeout(timer);
+  }, [messages, loading, streaming, loadingMessages, suggestionsDismissed]);
+
   async function loadConversationMessages(convId: string) {
     setCurrentConversationId(convId);
     setLoadingMessages(true);
+    setFloatingSuggestions([]);
+    setSuggestionsDismissed(false);
     
     // Close sidebar on mobile when a chat is selected
     if (typeof window !== "undefined" && window.innerWidth < 768) {
@@ -336,6 +404,8 @@ export default function CopilotPage() {
     setMessages([initialGreeting]);
     setAttachedImage(null);
     setInput("");
+    setFloatingSuggestions([]);
+    setSuggestionsDismissed(false);
     if (typeof window !== "undefined" && window.innerWidth < 768) {
       setIsSidebarOpen(false);
     }
@@ -448,6 +518,7 @@ export default function CopilotPage() {
     }
     setLoading(false);
     setStreaming(false);
+    setSuggestionsDismissed(true);
   }
 
   async function handleSend(textToSend?: string) {
@@ -464,6 +535,8 @@ export default function CopilotPage() {
     setMessages(updatedMessages);
     setInput("");
     setAttachedImage(null);
+    setFloatingSuggestions([]);
+    setSuggestionsDismissed(false);
     setLoading(true);
     setStreaming(false);
 
@@ -697,11 +770,39 @@ export default function CopilotPage() {
 
     const remaining = content.substring(lastIndex);
     if (remaining.trim()) {
-      parts.push(
-        <div key={`text-${lastIndex}`} className="py-1">
-          <FormattedMarkdown content={remaining} />
-        </div>
-      );
+      // Handle an unclosed fenced code block mid-stream cleanly without layout flicker
+      const unclosedMatch = remaining.match(/^([\s\S]*?)```([a-zA-Z0-9_-]*)\n([\s\S]*)$/);
+      if (unclosedMatch) {
+        const proseBefore = unclosedMatch[1];
+        const streamLang = unclosedMatch[2] || "code";
+        const partialCode = unclosedMatch[3];
+        if (proseBefore.trim()) {
+          parts.push(
+            <div key={`text-${lastIndex}-pre`} className="py-1">
+              <FormattedMarkdown content={proseBefore} />
+            </div>
+          );
+        }
+        parts.push(
+          <div
+            key={`code-streaming-${lastIndex}`}
+            className="my-2 w-full max-w-full rounded-xl overflow-hidden border border-slate-800 bg-slate-950 text-slate-200 font-mono text-xs"
+          >
+            <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 text-[10px] uppercase tracking-wider text-emerald-400">
+              {streamLang} • writing...
+            </div>
+            <pre className="p-3 overflow-x-auto leading-relaxed">
+              <code>{partialCode}</code>
+            </pre>
+          </div>
+        );
+      } else {
+        parts.push(
+          <div key={`text-${lastIndex}`} className="py-1">
+            <FormattedMarkdown content={remaining} />
+          </div>
+        );
+      }
     }
 
     return parts.length > 0 ? parts : <FormattedMarkdown content={content} />;
@@ -964,7 +1065,10 @@ export default function CopilotPage() {
         </div>
 
         {/* Chat Messages Scroll Container */}
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5 space-y-3.5">
+        <div
+          ref={scrollContainerRef}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5 space-y-3.5"
+        >
           {loadingMessages ? (
             <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-400">
               <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
@@ -1034,40 +1138,6 @@ export default function CopilotPage() {
                             renderMessageContent(parsed?.text || msg.content)
                           )}
                         </div>
-
-                        {/* Contextual Dynamic Suggestions Chips (like Gemini / ChatGPT) */}
-                        {msg.role === "assistant" && idx > 0 && (
-                          (() => {
-                            const activeSuggestions = parsed && parsed.suggestions.length > 0
-                              ? parsed.suggestions
-                              : getFallbackSuggestions(parsed?.text || msg.content);
-
-                            if (activeSuggestions.length === 0) return null;
-
-                            return (
-                              <div className="mt-3.5 pt-2.5 border-t border-slate-200/70">
-                                <p className="text-[10px] font-semibold text-indigo-600 uppercase tracking-wider mb-2 flex items-center gap-1.5">
-                                  <Sparkles className="w-3 h-3 text-indigo-500" />
-                                  <span>Suggested Next Questions (Click to Ask)</span>
-                                </p>
-                                <div className="flex flex-col sm:flex-row flex-wrap gap-2">
-                                  {activeSuggestions.map((sug, sIdx) => (
-                                    <button
-                                      key={sIdx}
-                                      onClick={() => handleSend(sug)}
-                                      disabled={loading}
-                                      className="w-full sm:w-auto text-left text-xs bg-white hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-700 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-full border border-slate-200/90 transition-all shadow-2xs hover:shadow-xs cursor-pointer flex items-center justify-between gap-2.5 group/chip disabled:opacity-50 whitespace-normal break-words"
-                                      title={`Ask: "${sug}"`}
-                                    >
-                                      <span className="font-medium leading-snug">{sug}</span>
-                                      <ArrowRight className="w-3 h-3 text-slate-400 group-hover/chip:text-indigo-600 group-hover/chip:translate-x-0.5 transition-all shrink-0" />
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })()
-                        )}
                       </div>
 
                       {msg.role === "user" && (
@@ -1218,6 +1288,46 @@ export default function CopilotPage() {
           )}
         </div>
 
+        {/* Floating Gemini-style Follow-up Suggestions (appear 2s after reply finishes) */}
+        {floatingSuggestions.length > 0 && !loading && !streaming && messages.length > 1 && (
+          <div className="px-2.5 py-2 sm:px-4 bg-gradient-to-t from-white via-white/95 to-slate-50/70 border-t border-slate-100 shrink-0 animate-float-up">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-indigo-600 uppercase tracking-wider">
+                <Sparkles className="w-3 h-3 text-indigo-500" />
+                <span>Ask Next</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setFloatingSuggestions([]);
+                  setSuggestionsDismissed(true);
+                }}
+                className="p-0.5 rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                title="Hide suggestions"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar sm:flex-wrap pb-0.5">
+              {floatingSuggestions.map((sug, sIdx) => (
+                <button
+                  key={`${sug}-${sIdx}`}
+                  type="button"
+                  onClick={() => handleSend(sug)}
+                  style={{ animationDelay: `${sIdx * 80}ms` }}
+                  className="animate-float-up shrink-0 sm:shrink max-w-[82vw] sm:max-w-xs text-left text-xs bg-white hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 border border-slate-200/90 hover:border-indigo-300 px-3 py-1.5 rounded-full shadow-xs transition-all cursor-pointer flex items-center gap-1.5 group/chip"
+                  title={`Ask: "${sug}"`}
+                >
+                  <span className="font-medium truncate sm:whitespace-normal sm:overflow-visible leading-snug">
+                    {sug}
+                  </span>
+                  <ArrowRight className="w-3 h-3 text-slate-400 group-hover/chip:text-indigo-600 group-hover/chip:translate-x-0.5 transition-all shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Image Attachment Preview Ribbon */}
         {attachedImage && (
           <div className="px-3 py-1.5 sm:px-4 sm:py-2 bg-indigo-50/60 border-t border-indigo-100 flex items-center justify-between shrink-0">
@@ -1240,14 +1350,14 @@ export default function CopilotPage() {
           </div>
         )}
 
-        {/* Sticky Input Bar */}
-        <div className="p-2 sm:p-3 border-t border-slate-200/80 bg-white shrink-0">
+        {/* Sticky ChatGPT/Gemini-Style Unified Composer Pill */}
+        <div className="px-2.5 py-2 sm:px-4 sm:py-3 border-t border-slate-200/80 bg-white shrink-0">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               handleSend();
             }}
-            className="flex items-end gap-1.5 sm:gap-2"
+            className="flex items-end gap-1.5 sm:gap-2 rounded-2xl border border-slate-200/90 bg-slate-50/90 focus-within:bg-white focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/15 px-2 py-1.5 transition-all shadow-2xs"
           >
             {/* Hidden File Input */}
             <input
@@ -1262,17 +1372,17 @@ export default function CopilotPage() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className={`p-2 sm:p-2.5 rounded-xl border transition-colors cursor-pointer shrink-0 ${
+              className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 attachedImage
-                  ? "bg-indigo-100 text-indigo-700 border-indigo-300"
-                  : "bg-slate-50 text-slate-500 hover:text-slate-800 border-slate-200 hover:bg-slate-100"
+                  ? "bg-indigo-100 text-indigo-700"
+                  : "text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
               }`}
               title="Attach problem screenshot or code image"
             >
               <Paperclip className="w-4 h-4" />
             </button>
 
-            {/* Auto-expanding Multiline Textarea (16px on mobile prevents iOS Safari zoom) */}
+            {/* Auto-expanding Multiline Textarea (no phantom scrollbar on 1-line mobile view) */}
             <textarea
               ref={textareaRef}
               rows={1}
@@ -1285,9 +1395,9 @@ export default function CopilotPage() {
                   handleSend();
                 }
               }}
-              placeholder="Ask any DSA doubt or interview query..."
+              placeholder="Ask DSA, OS, or interview doubt..."
               disabled={loading}
-              className="flex-1 min-w-0 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 text-slate-900 placeholder:text-slate-400 resize-none max-h-40 overflow-y-auto leading-relaxed"
+              className="flex-1 min-w-0 py-1.5 px-1.5 bg-transparent border-0 text-base sm:text-sm focus:outline-none focus:ring-0 disabled:opacity-50 text-slate-900 placeholder:text-slate-400 resize-none max-h-40 overflow-hidden leading-6"
             />
 
             {/* Send / Stop Generating Button */}
@@ -1295,16 +1405,16 @@ export default function CopilotPage() {
               <button
                 type="button"
                 onClick={handleStopGenerating}
-                className="p-2 sm:p-2.5 rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-sm transition-all cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-xl bg-rose-600 text-white hover:bg-rose-700 flex items-center justify-center shadow-xs transition-all cursor-pointer shrink-0"
                 title="Stop generating"
               >
-                <Square className="w-4 h-4 fill-current" />
+                <Square className="w-3.5 h-3.5 fill-current" />
               </button>
             ) : (
               <button
                 type="submit"
                 disabled={!input.trim() && !attachedImage}
-                className="p-2 sm:p-2.5 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-all cursor-pointer shrink-0"
+                className="w-9 h-9 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center shadow-xs transition-all cursor-pointer shrink-0"
                 title="Send message (Enter)"
               >
                 <Send className="w-4 h-4" />

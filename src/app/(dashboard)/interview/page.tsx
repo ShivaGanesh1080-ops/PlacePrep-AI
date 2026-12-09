@@ -185,7 +185,9 @@ export default function InterviewPage() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+    const nextHeight = Math.min(el.scrollHeight, 140);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 140 ? "auto" : "hidden";
   }, [input]);
 
   useEffect(() => {
@@ -657,7 +659,7 @@ export default function InterviewPage() {
                     : "Type or speak your STAR answer... (Shift+Enter for new line)"
                 }
                 disabled={sending}
-                className="flex-1 min-w-0 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 transition resize-none max-h-36 overflow-y-auto text-base sm:text-sm leading-relaxed"
+                className="flex-1 min-w-0 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 transition resize-none max-h-36 overflow-hidden text-base sm:text-sm leading-relaxed"
               />
               <button
                 onClick={() => {

@@ -83,7 +83,11 @@ export default function DashboardLayout({
   const isCopilotRoute = pathname.startsWith("/copilot");
 
   return (
-    <div className="min-h-screen bg-[#FAF6F0] text-[#382418] flex">
+    <div
+      className={`${
+        isCopilotRoute ? "h-dvh overflow-hidden" : "min-h-screen"
+      } bg-[#FAF6F0] text-[#382418] flex`}
+    >
       {/* Mobile Drawer Backdrop */}
       {mobileDrawerOpen && (
         <div
@@ -284,12 +288,14 @@ export default function DashboardLayout({
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 transition-all duration-300 ease-in-out ${
+        className={`flex-1 flex flex-col min-w-0 ${
+          isCopilotRoute ? "h-full min-h-0" : ""
+        } transition-all duration-300 ease-in-out ${
           sidebarOpen ? "lg:pl-64" : "lg:pl-[68px]"
         }`}
       >
         {/* Top Header Bar (No duplicate user badge, clean editorial context) */}
-        <header className="sticky top-0 z-30 bg-[#FFFFFF]/95 backdrop-blur-xs border-b border-[#382418]/8 h-14 flex items-center justify-between px-4 sm:px-6">
+        <header className="sticky top-0 z-30 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-xs border-b border-[#382418]/8 h-14 flex items-center justify-between px-4 sm:px-6">
           {/* Left: Context Breadcrumb */}
           <div className="flex items-center gap-3">
             <button
@@ -331,7 +337,7 @@ export default function DashboardLayout({
         <main
           className={
             isCopilotRoute
-              ? "flex-1 h-[calc(100dvh-3.5rem)] p-2 sm:p-4 pb-[calc(4.1rem+env(safe-area-inset-bottom))] lg:pb-4 overflow-hidden min-w-0 flex flex-col"
+              ? "flex-1 min-h-0 p-2 sm:p-4 pb-[calc(4.25rem+env(safe-area-inset-bottom))] lg:pb-4 overflow-hidden min-w-0 flex flex-col"
               : "flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 overflow-x-hidden min-w-0 flex flex-col"
           }
         >
