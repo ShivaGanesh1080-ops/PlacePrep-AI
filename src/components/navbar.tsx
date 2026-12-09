@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useSession, signOut } from "next-auth/react";
 import { GraduationCap, LogOut, ChevronDown, LayoutDashboard } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
+import { PwaInstallButton } from "@/components/PwaManager";
 
 export default function Navbar() {
   const { data: session, status } = useSession();
@@ -56,7 +57,8 @@ export default function Navbar() {
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <PwaInstallButton compact />
             {status === "loading" && (
               <div className="w-7 h-7 rounded-full bg-slate-100 animate-pulse" />
             )}

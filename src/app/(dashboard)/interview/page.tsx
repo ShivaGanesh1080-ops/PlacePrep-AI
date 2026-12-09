@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useSession } from "next-auth/react";
 import FormattedMarkdown from "@/components/FormattedMarkdown";
 import {
@@ -16,18 +16,46 @@ import {
   AlertCircle,
   Clock,
   ChevronRight,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+}
+
+interface SpeechRecognitionInstance {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 interface ChatMessage {
   role: "ai" | "user";
   content: string;
 }
 
+interface StarBreakdown {
+  situation: number;
+  task: number;
+  action: number;
+  result: number;
+}
+
 interface InterviewFeedback {
   score: number;
+  starBreakdown?: StarBreakdown;
   feedback: string;
   strengths: string[];
   improvements: string[];
+  nextPracticeTopic?: string;
 }
 
 interface PreviousInterview {
@@ -74,6 +102,7 @@ const INTERVIEW_TYPES = [
 export default function InterviewPage() {
   const { data: session } = useSession();
   const [selectedType, setSelectedType] = useState<string | null>(null);
+  const [targetRole, setTargetRole] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -82,7 +111,82 @@ export default function InterviewPage() {
   const [feedback, setFeedback] = useState<InterviewFeedback | null>(null);
   const [previousInterviews, setPreviousInterviews] = useState<PreviousInterview[]>([]);
   const [loadingPrevious, setLoadingPrevious] = useState(true);
+  const [isListening, setIsListening] = useState(false);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const speechSupported = useSyncExternalStore(
+    () => () => {},
+    () => {
+      const win = window as unknown as {
+        SpeechRecognition?: unknown;
+        webkitSpeechRecognition?: unknown;
+      };
+      return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+    },
+    () => false
+  );
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  function speakPrompt(text: string) {
+    if (!voiceEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const cleaned = text.replace(/[*#_`>]/g, "").trim();
+    if (!cleaned) return;
+    const utterance = new SpeechSynthesisUtterance(cleaned);
+    utterance.rate = 1.0;
+    window.speechSynthesis.speak(utterance);
+  }
+
+  function toggleMicrophone() {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstance;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
+    };
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechRec) return;
+
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.continuous = true;
+
+    rec.onresult = (event) => {
+      const idx = event.results.length - 1;
+      const transcript = event.results[idx]?.[0]?.transcript?.trim();
+      if (transcript) {
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+      }
+    };
+    rec.onerror = () => setIsListening(false);
+    rec.onend = () => setIsListening(false);
+
+    recognitionRef.current = rec;
+    rec.start();
+    setIsListening(true);
+  }
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [input]);
 
   useEffect(() => {
     fetchPreviousInterviews();
@@ -116,11 +220,12 @@ export default function InterviewPage() {
       const res = await fetch("/api/interview/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type }),
+        body: JSON.stringify({ type, targetRole: targetRole.trim() || undefined }),
       });
       if (res.ok) {
         const data = await res.json();
         setMessages([{ role: "ai", content: data.message }]);
+        speakPrompt(data.message);
       } else {
         alert("Failed to start interview. Please try again.");
         setSelectedType(null);
@@ -156,12 +261,14 @@ export default function InterviewPage() {
           message: userMessage,
           history,
           type: selectedType,
+          targetRole: targetRole.trim() || undefined,
         }),
       });
 
       if (res.ok) {
         const data = await res.json();
         setMessages([...newMessages, { role: "ai", content: data.message }]);
+        speakPrompt(data.message);
       } else {
         alert("Failed to get response. Please try again.");
       }
@@ -185,7 +292,11 @@ export default function InterviewPage() {
       const res = await fetch("/api/interview/end", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript, type: selectedType }),
+        body: JSON.stringify({
+          transcript,
+          type: selectedType,
+          targetRole: targetRole.trim() || undefined,
+        }),
       });
 
       if (res.ok) {
@@ -286,6 +397,43 @@ export default function InterviewPage() {
               <p className="text-slate-700 leading-relaxed">{feedback.feedback}</p>
             </div>
 
+            {/* STAR Rubric Breakdown */}
+            {feedback.starBreakdown && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {(
+                  [
+                    ["Situation", feedback.starBreakdown.situation],
+                    ["Task", feedback.starBreakdown.task],
+                    ["Action", feedback.starBreakdown.action],
+                    ["Result", feedback.starBreakdown.result],
+                  ] as const
+                ).map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="p-3 rounded-xl border border-slate-200 bg-white space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-700">
+                      <span>{label}</span>
+                      <span className="text-indigo-600">{val}/10</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-indigo-600 transition-all"
+                        style={{ width: `${Math.min(100, Math.max(0, val * 10))}%` }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {feedback.nextPracticeTopic && (
+              <div className="px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200/80 text-xs text-indigo-800 flex items-center justify-between gap-2">
+                <span className="font-semibold">Recommended Next Drill:</span>
+                <span>{feedback.nextPracticeTopic}</span>
+              </div>
+            )}
+
             {/* Strengths */}
             <div>
               <h4 className="font-semibold text-slate-900 mb-2 flex items-center gap-2">
@@ -328,9 +476,26 @@ export default function InterviewPage() {
         </div>
       )}
 
-      {/* Type Selector */}
+      {/* Type Selector & Optional Target Role */}
       {!selectedType && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+            <label
+              htmlFor="interview-target-role"
+              className="text-xs font-semibold text-slate-700 shrink-0"
+            >
+              Target Role / Focus (optional):
+            </label>
+            <input
+              id="interview-target-role"
+              type="text"
+              value={targetRole}
+              onChange={(e) => setTargetRole(e.target.value)}
+              placeholder="e.g. Backend SDE-1, Full Stack Engineer, or leave blank for auto-profile"
+              className="flex-1 text-xs sm:text-sm px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {INTERVIEW_TYPES.map((it) => (
             <button
               key={it.type}
@@ -348,6 +513,7 @@ export default function InterviewPage() {
               <p className="text-sm text-slate-600 mt-1">{it.description}</p>
             </button>
           ))}
+          </div>
         </div>
       )}
 
@@ -361,7 +527,7 @@ export default function InterviewPage() {
 
       {/* Chat Interface */}
       {selectedType && !starting && !feedback && (
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col h-[600px]">
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col h-[calc(100dvh-13rem)] min-h-[420px] max-h-[680px]">
           {/* Chat Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
             <div className="flex items-center gap-3">
@@ -373,31 +539,52 @@ export default function InterviewPage() {
                 <p className="text-xs text-slate-500">AI-powered mock interview</p>
               </div>
             </div>
-            <button
-              onClick={endInterview}
-              disabled={ending || messages.length < 2}
-              className="px-4 py-2 bg-red-50 text-red-600 font-medium rounded-xl hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-2"
-            >
-              {ending ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Generating feedback...
-                </>
-              ) : (
-                "End Interview"
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !voiceEnabled;
+                  setVoiceEnabled(next);
+                  if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                    window.speechSynthesis.cancel();
+                  }
+                }}
+                className={`px-3 py-2 rounded-xl border text-xs font-medium transition flex items-center gap-1.5 ${
+                  voiceEnabled
+                    ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                    : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                }`}
+                title="Toggle AI interviewer voice read-aloud"
+              >
+                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                <span className="hidden sm:inline">{voiceEnabled ? "Voice On" : "Voice Off"}</span>
+              </button>
+              <button
+                onClick={endInterview}
+                disabled={ending || messages.length < 2}
+                className="px-4 py-2 bg-red-50 text-red-600 font-medium rounded-xl hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-2"
+              >
+                {ending ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating feedback...
+                  </>
+                ) : (
+                  "End Interview"
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 sm:px-6 py-4 space-y-4">
             {messages.map((msg, idx) => (
               <div
                 key={idx}
                 className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
               >
                 <div
-                  className={`max-w-[80%] px-4 py-3 rounded-2xl text-sm leading-relaxed ${
+                  className={`min-w-0 max-w-[88%] sm:max-w-[80%] px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-2xl text-[13px] sm:text-sm leading-relaxed break-words ${
                     msg.role === "user"
                       ? "bg-indigo-600 text-white rounded-br-md whitespace-pre-wrap"
                       : "bg-slate-100 text-slate-800 rounded-bl-md"
@@ -433,29 +620,65 @@ export default function InterviewPage() {
 
           {/* Input */}
           <div className="px-6 py-4 border-t border-slate-200">
-            <div className="flex items-center gap-3">
-              <input
-                type="text"
+            <div className="flex items-end gap-3">
+              {speechSupported && (
+                <button
+                  type="button"
+                  onClick={toggleMicrophone}
+                  disabled={sending}
+                  className={`p-3 rounded-xl border transition shrink-0 ${
+                    isListening
+                      ? "bg-rose-600 text-white border-rose-600 animate-pulse"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                  title={isListening ? "Stop voice dictation" : "Speak your answer (Mic)"}
+                >
+                  {isListening ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                </button>
+              )}
+              <textarea
+                ref={textareaRef}
+                rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
+                    if (isListening) {
+                      recognitionRef.current?.stop();
+                      setIsListening(false);
+                    }
                     sendMessage();
                   }
                 }}
-                placeholder="Type your answer..."
+                placeholder={
+                  isListening
+                    ? "Listening... speak your STAR answer aloud"
+                    : "Type or speak your STAR answer... (Shift+Enter for new line)"
+                }
                 disabled={sending}
-                className="flex-1 px-4 py-3 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 transition"
+                className="flex-1 min-w-0 px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-xl border border-slate-300 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 transition resize-none max-h-36 overflow-y-auto text-base sm:text-sm leading-relaxed"
               />
               <button
-                onClick={sendMessage}
+                onClick={() => {
+                  if (isListening) {
+                    recognitionRef.current?.stop();
+                    setIsListening(false);
+                  }
+                  sendMessage();
+                }}
                 disabled={sending || !input.trim()}
-                className="p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                className="p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition shrink-0"
+                title="Send answer (Enter)"
               >
                 <Send className="w-5 h-5" />
               </button>
             </div>
+            <p className="mt-1.5 text-[10px] text-slate-400">
+              {speechSupported
+                ? "Enter to send · Shift+Enter for new line · Click Mic to speak aloud"
+                : "Enter to send · Shift+Enter for new line"}
+            </p>
           </div>
         </div>
       )}
@@ -490,6 +713,7 @@ export default function InterviewPage() {
                     if (data && typeof data === "object") {
                       parsed = {
                         score: interview.score ?? data.score ?? 80,
+                        starBreakdown: data.starBreakdown,
                         feedback: data.feedback || String(interview.feedback),
                         strengths: Array.isArray(data.strengths)
                           ? data.strengths
@@ -497,6 +721,7 @@ export default function InterviewPage() {
                         improvements: Array.isArray(data.improvements)
                           ? data.improvements
                           : ["Elaborate on real-world system bottlenecks and scale"],
+                        nextPracticeTopic: data.nextPracticeTopic,
                       };
                     } else {
                       parsed = {

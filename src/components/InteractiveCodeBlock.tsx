@@ -164,12 +164,12 @@ export default function InteractiveCodeBlock({
   }
 
   return (
-    <div className="my-3 rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 shadow-lg text-slate-100 font-sans">
+    <div className="my-3 w-full max-w-full rounded-2xl overflow-hidden border border-slate-800 bg-slate-950 shadow-lg text-slate-100 font-sans">
       {/* Code Header Bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-xs">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-900 border-b border-slate-800 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2.5 h-2.5 rounded-full inline-block ${
+            className={`w-2.5 h-2.5 rounded-full inline-block shrink-0 ${
               isText
                 ? "bg-slate-400"
                 : isHtml
@@ -192,7 +192,7 @@ export default function InteractiveCodeBlock({
               ? "Browser JS"
               : normalizedLang || "code"}
           </span>
-          <span className="text-[10px] text-slate-400 font-medium px-2 py-0.5 rounded bg-slate-800">
+          <span className="hidden sm:inline-block text-[10px] text-slate-400 font-medium px-2 py-0.5 rounded bg-slate-800">
             {isText
               ? "Expected Output"
               : isHtml
@@ -205,7 +205,7 @@ export default function InteractiveCodeBlock({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
           {/* Stdin Toggle (only for Python/Node executable code) */}
           {!isWebCode && !isText && (
             <button
@@ -298,8 +298,8 @@ export default function InteractiveCodeBlock({
 
       {/* Optional Stdin Bar */}
       {!isWebCode && showStdin && (
-        <div className="px-4 py-2 bg-slate-900/60 border-b border-slate-800 flex items-center gap-3 text-xs">
-          <span className="text-slate-400 shrink-0 font-medium">
+        <div className="px-3 py-2 sm:px-4 bg-slate-900/60 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 text-xs">
+          <span className="text-slate-400 shrink-0 font-medium text-[11px]">
             Standard Input (stdin):
           </span>
           <input
@@ -307,13 +307,13 @@ export default function InteractiveCodeBlock({
             value={stdinInput}
             onChange={(e) => setStdinInput(e.target.value)}
             placeholder="e.g. 7 or sample inputs separated by space"
-            className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-slate-100 placeholder-slate-500 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
+            className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 placeholder-slate-500 text-base sm:text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
           />
         </div>
       )}
 
       {/* Code Editor / Viewer */}
-      <div className="p-4 overflow-x-auto text-[12px] font-mono leading-relaxed">
+      <div className="p-3 sm:p-4 max-w-full overflow-x-auto text-[11px] sm:text-[12px] font-mono leading-relaxed">
         {isEditing ? (
           <textarea
             value={code}

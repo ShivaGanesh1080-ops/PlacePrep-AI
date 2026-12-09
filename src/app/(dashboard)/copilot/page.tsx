@@ -31,6 +31,7 @@ import {
   Terminal,
   Cpu,
   ArrowRight,
+  Square,
 } from "lucide-react";
 
 interface Message {
@@ -50,6 +51,11 @@ function parseMessageContent(rawContent: string): ParsedMessage {
   const match = tagRegex.exec(rawContent);
 
   if (!match) {
+    // Strip partial trailing marker while streaming (e.g. "<<<SUG")
+    const partialMarkerIdx = rawContent.lastIndexOf("<<<");
+    if (partialMarkerIdx !== -1 && rawContent.length - partialMarkerIdx < 24) {
+      return { text: rawContent.substring(0, partialMarkerIdx).trimEnd(), suggestions: [] };
+    }
     return { text: rawContent, suggestions: [] };
   }
 
@@ -213,6 +219,7 @@ export default function CopilotPage() {
   const [messages, setMessages] = useState<Message[]>([initialGreeting]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
+  const [streaming, setStreaming] = useState(false);
   const [thinkingIdx, setThinkingIdx] = useState(0);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -222,6 +229,15 @@ export default function CopilotPage() {
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [input]);
 
   // Set default sidebar open state based on screen size on mount
   useEffect(() => {
@@ -230,8 +246,18 @@ export default function CopilotPage() {
     }
   }, []);
 
-  // Load chat conversations on mount (continue where user stopped)
+  // Load chat conversations on mount (or prefill from ?q= deep link e.g. Mistake Notebook)
   useEffect(() => {
+    const params =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const prefillQ = params?.get("q")?.trim() || "";
+
+    if (prefillQ) {
+      setInput(prefillQ);
+      window.history.replaceState({}, "", "/copilot");
+      setTimeout(() => textareaRef.current?.focus(), 80);
+    }
+
     async function fetchConversations() {
       setLoadingHistory(true);
       try {
@@ -241,8 +267,8 @@ export default function CopilotPage() {
           const list: Conversation[] = data.conversations || [];
           setConversations(list);
 
-          // Auto-resume: select the most recent conversation if one exists
-          if (list.length > 0) {
+          // Auto-resume only when not arriving via a ?q= drill prompt
+          if (list.length > 0 && !prefillQ) {
             await loadConversationMessages(list[0].id);
           }
         }
@@ -395,6 +421,35 @@ export default function CopilotPage() {
     e.target.value = "";
   }
 
+  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (!file) continue;
+        if (file.size > 5 * 1024 * 1024) {
+          alert("Pasted image is too large. Please keep it under 5MB.");
+          return;
+        }
+        e.preventDefault();
+        const reader = new FileReader();
+        reader.onload = () => setAttachedImage(reader.result as string);
+        reader.readAsDataURL(file);
+        break;
+      }
+    }
+  }
+
+  function handleStopGenerating() {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setLoading(false);
+    setStreaming(false);
+  }
+
   async function handleSend(textToSend?: string) {
     const text = textToSend || input;
     if ((!text.trim() && !attachedImage) || loading) return;
@@ -410,13 +465,30 @@ export default function CopilotPage() {
     setInput("");
     setAttachedImage(null);
     setLoading(true);
+    setStreaming(false);
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const refreshConversationsIfNew = async (newConvId?: string | null) => {
+      if (newConvId && newConvId !== currentConversationId) {
+        setCurrentConversationId(newConvId);
+        const listRes = await fetch("/api/copilot/conversations");
+        if (listRes.ok) {
+          const listData = await listRes.json();
+          setConversations(listData.conversations || []);
+        }
+      }
+    };
 
     try {
       const res = await fetch("/api/copilot/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           conversationId: currentConversationId,
+          stream: true,
           messages: updatedMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -425,21 +497,80 @@ export default function CopilotPage() {
         }),
       });
 
-      if (res.ok) {
+      const contentType = res.headers.get("content-type") || "";
+
+      if (res.ok && contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accumulated = "";
+        let assistantAdded = false;
+        let receivedConvId: string | null = null;
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const events = buffer.split("\n\n");
+          buffer = events.pop() || "";
+
+          for (const block of events) {
+            const lines = block.split("\n");
+            let eventType = "message";
+            let dataStr = "";
+            for (const line of lines) {
+              if (line.startsWith("event:")) eventType = line.slice(6).trim();
+              else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+            }
+            if (!dataStr) continue;
+            try {
+              const payload = JSON.parse(dataStr);
+              if (eventType === "meta" && payload.conversationId) {
+                receivedConvId = payload.conversationId;
+              } else if (eventType === "delta" && payload.text) {
+                accumulated += payload.text;
+                if (!assistantAdded) {
+                  assistantAdded = true;
+                  setStreaming(true);
+                  setMessages((prev) => [...prev, { role: "assistant", content: accumulated }]);
+                } else {
+                  setMessages((prev) => {
+                    const copy = [...prev];
+                    copy[copy.length - 1] = { role: "assistant", content: accumulated };
+                    return copy;
+                  });
+                }
+              } else if (eventType === "done") {
+                if (payload.conversationId) receivedConvId = payload.conversationId;
+                if (payload.response) {
+                  accumulated = payload.response;
+                  if (!assistantAdded) {
+                    assistantAdded = true;
+                    setMessages((prev) => [...prev, { role: "assistant", content: accumulated }]);
+                  } else {
+                    setMessages((prev) => {
+                      const copy = [...prev];
+                      copy[copy.length - 1] = { role: "assistant", content: accumulated };
+                      return copy;
+                    });
+                  }
+                }
+              }
+            } catch {
+              // Ignore malformed partial SSE chunk
+            }
+          }
+        }
+
+        await refreshConversationsIfNew(receivedConvId);
+      } else if (res.ok) {
         const data = await res.json();
         setMessages((prev) => [
           ...prev,
           { role: "assistant", content: data.response },
         ]);
-
-        if (data.conversationId && data.conversationId !== currentConversationId) {
-          setCurrentConversationId(data.conversationId);
-          const listRes = await fetch("/api/copilot/conversations");
-          if (listRes.ok) {
-            const listData = await listRes.json();
-            setConversations(listData.conversations || []);
-          }
-        }
+        await refreshConversationsIfNew(data.conversationId);
       } else {
         const errData = await res.json().catch(() => null);
         setMessages((prev) => [
@@ -453,16 +584,22 @@ export default function CopilotPage() {
         ]);
       }
     } catch (err) {
-      console.error("Chat error:", err);
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "assistant",
-          content: "Network error communicating with Prep AI. Please try again in a moment.",
-        },
-      ]);
+      if (err instanceof DOMException && err.name === "AbortError") {
+        // User clicked Stop Generating; keep partial response
+      } else {
+        console.error("Chat error:", err);
+        setMessages((prev) => [
+          ...prev,
+          {
+            role: "assistant",
+            content: "Network error communicating with Prep AI. Please try again in a moment.",
+          },
+        ]);
+      }
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
+      setStreaming(false);
     }
   }
 
@@ -725,7 +862,7 @@ export default function CopilotPage() {
   );
 
   return (
-    <div className="w-full h-[calc(100dvh-5.5rem)] sm:h-[calc(100vh-6.5rem)] flex rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden relative">
+    <div className="w-full h-full min-h-0 flex rounded-xl sm:rounded-2xl border border-slate-200/90 bg-white shadow-sm overflow-hidden relative">
       {/* Full-size Image Zoom Modal */}
       {expandedImage && (
         <div
@@ -827,7 +964,7 @@ export default function CopilotPage() {
         </div>
 
         {/* Chat Messages Scroll Container */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-3.5">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-2.5 sm:p-5 space-y-3.5">
           {loadingMessages ? (
             <div className="h-full flex items-center justify-center gap-2 text-xs text-slate-400">
               <Loader2 className="w-5 h-5 animate-spin text-indigo-500" />
@@ -850,7 +987,7 @@ export default function CopilotPage() {
                     }`}
                   >
                     <div
-                      className={`flex gap-2 sm:gap-3 w-full ${
+                      className={`flex gap-2 sm:gap-3 w-full min-w-0 ${
                         msg.role === "user" ? "justify-end" : "justify-start"
                       }`}
                     >
@@ -861,7 +998,7 @@ export default function CopilotPage() {
                       )}
 
                       <div
-                        className={`relative group max-w-[90%] sm:max-w-[85%] rounded-2xl px-3.5 py-2.5 sm:px-4 sm:py-3 shadow-xs ${
+                        className={`relative group min-w-0 max-w-[calc(100%-2.1rem)] sm:max-w-[85%] rounded-2xl px-3 py-2.5 sm:px-4 sm:py-3 shadow-xs ${
                           msg.role === "user"
                             ? "bg-indigo-600 text-white rounded-tr-xs"
                             : "bg-slate-50 text-slate-800 border border-slate-200/80 rounded-tl-xs"
@@ -890,9 +1027,9 @@ export default function CopilotPage() {
                         )}
 
                         {/* Content */}
-                        <div className="text-xs sm:text-sm leading-relaxed overflow-x-auto">
+                        <div className="text-[13px] sm:text-sm leading-relaxed min-w-0 break-words overflow-x-hidden">
                           {msg.role === "user" ? (
-                            <p className="whitespace-pre-wrap">{msg.content}</p>
+                            <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                           ) : (
                             renderMessageContent(parsed?.text || msg.content)
                           )}
@@ -919,10 +1056,10 @@ export default function CopilotPage() {
                                       key={sIdx}
                                       onClick={() => handleSend(sug)}
                                       disabled={loading}
-                                      className="text-left text-[11px] sm:text-xs bg-white hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-700 px-3 py-1.5 rounded-full border border-slate-200/90 transition-all shadow-2xs hover:shadow-xs cursor-pointer flex items-center justify-between gap-2.5 group/chip disabled:opacity-50"
+                                      className="w-full sm:w-auto text-left text-xs bg-white hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-300 text-slate-700 px-3 py-2 sm:py-1.5 rounded-xl sm:rounded-full border border-slate-200/90 transition-all shadow-2xs hover:shadow-xs cursor-pointer flex items-center justify-between gap-2.5 group/chip disabled:opacity-50 whitespace-normal break-words"
                                       title={`Ask: "${sug}"`}
                                     >
-                                      <span className="font-medium">{sug}</span>
+                                      <span className="font-medium leading-snug">{sug}</span>
                                       <ArrowRight className="w-3 h-3 text-slate-400 group-hover/chip:text-indigo-600 group-hover/chip:translate-x-0.5 transition-all shrink-0" />
                                     </button>
                                   ))}
@@ -1058,8 +1195,8 @@ export default function CopilotPage() {
                 </div>
               )}
 
-              {/* Dynamic Thinking Bubble */}
-              {loading && (
+              {/* Dynamic Thinking Bubble (hidden once streaming tokens appear) */}
+              {loading && !streaming && (
                 <div className="flex gap-2 sm:gap-3 justify-start animate-in fade-in duration-200">
                   <div className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg sm:rounded-xl bg-gradient-to-tr from-indigo-600 to-blue-500 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
                     <Bot className="w-3.5 h-3.5" />
@@ -1090,7 +1227,7 @@ export default function CopilotPage() {
               </div>
               <div className="text-[11px] sm:text-xs">
                 <p className="font-bold text-indigo-900">Problem Image Attached</p>
-                <p className="text-[9px] sm:text-[10px] text-indigo-600">Analyzed by Cloudflare Vision</p>
+                <p className="text-[9px] sm:text-[10px] text-indigo-600">Analyzed by Vision AI</p>
               </div>
             </div>
             <button
@@ -1110,7 +1247,7 @@ export default function CopilotPage() {
               e.preventDefault();
               handleSend();
             }}
-            className="flex items-center gap-1.5 sm:gap-2"
+            className="flex items-end gap-1.5 sm:gap-2"
           >
             {/* Hidden File Input */}
             <input
@@ -1135,25 +1272,49 @@ export default function CopilotPage() {
               <Paperclip className="w-4 h-4" />
             </button>
 
-            {/* Text Input */}
-            <input
-              type="text"
+            {/* Auto-expanding Multiline Textarea (16px on mobile prevents iOS Safari zoom) */}
+            <textarea
+              ref={textareaRef}
+              rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
               placeholder="Ask any DSA doubt or interview query..."
               disabled={loading}
-              className="flex-1 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 text-slate-900 placeholder:text-slate-400"
+              className="flex-1 min-w-0 px-3 py-2 sm:px-4 sm:py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent disabled:opacity-50 text-slate-900 placeholder:text-slate-400 resize-none max-h-40 overflow-y-auto leading-relaxed"
             />
 
-            {/* Send Button */}
-            <button
-              type="submit"
-              disabled={loading || (!input.trim() && !attachedImage)}
-              className="p-2 sm:p-2.5 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-all cursor-pointer shrink-0"
-            >
-              <Send className="w-4 h-4" />
-            </button>
+            {/* Send / Stop Generating Button */}
+            {loading ? (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                className="p-2 sm:p-2.5 rounded-xl bg-rose-600 text-white hover:bg-rose-700 shadow-sm transition-all cursor-pointer shrink-0"
+                title="Stop generating"
+              >
+                <Square className="w-4 h-4 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim() && !attachedImage}
+                className="p-2 sm:p-2.5 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-all cursor-pointer shrink-0"
+                title="Send message (Enter)"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            )}
           </form>
+          <p className="mt-1.5 px-1 text-[10px] text-slate-400 hidden sm:flex items-center justify-between">
+            <span>Enter to send · Shift+Enter for new line · Ctrl+V to paste screenshot</span>
+            <span>Personalized from your profile, tests &amp; resume</span>
+          </p>
         </div>
       </main>
     </div>

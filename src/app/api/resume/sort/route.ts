@@ -1,13 +1,77 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { z } from "zod";
 import { authOptions } from "@/lib/auth";
-import { generateAIResponse } from "@/lib/gemini";
+import { generateStructuredJSON } from "@/lib/gemini";
+import { COMMON_TECH_DICTIONARY } from "@/lib/resume-analyzer";
 
 export const dynamic = "force-dynamic";
 
 interface CandidateInput {
   name: string;
   resumeText: string;
+}
+
+const SortedCandidateSchema = z.array(
+  z.object({
+    name: z.string(),
+    matchScore: z.number().min(0).max(100),
+    ranking: z.number().int().min(1),
+    verdict: z.enum(["STRONG MATCH", "POTENTIAL MATCH", "LOW MATCH"]),
+    matchedSkills: z.array(z.string()),
+    missingSkills: z.array(z.string()),
+    summary: z.string(),
+  })
+).min(1);
+
+function scoreCandidatesDeterministically(
+  jobDescription: string,
+  candidates: CandidateInput[]
+) {
+  const jdKeywords = COMMON_TECH_DICTIONARY.filter((item) =>
+    item.regex.test(jobDescription)
+  ).map((item) => item.name);
+
+  const targetSkills =
+    jdKeywords.length > 0
+      ? jdKeywords
+      : ["TypeScript", "React", "SQL", "Git", "System Design", "REST APIs"];
+
+  const scored = candidates.map((c, idx) => {
+    const matchedSkills: string[] = [];
+    const missingSkills: string[] = [];
+
+    for (const skill of targetSkills) {
+      const entry = COMMON_TECH_DICTIONARY.find((d) => d.name === skill);
+      const matched = entry
+        ? entry.regex.test(c.resumeText)
+        : c.resumeText.toLowerCase().includes(skill.toLowerCase());
+      if (matched) matchedSkills.push(skill);
+      else missingSkills.push(skill);
+    }
+
+    const ratio = matchedSkills.length / Math.max(1, targetSkills.length);
+    const matchScore = Math.round(Math.min(98, Math.max(25, ratio * 100)));
+    const verdict: "STRONG MATCH" | "POTENTIAL MATCH" | "LOW MATCH" =
+      matchScore >= 75
+        ? "STRONG MATCH"
+        : matchScore >= 45
+        ? "POTENTIAL MATCH"
+        : "LOW MATCH";
+
+    return {
+      name: c.name || `Candidate ${idx + 1}`,
+      matchScore,
+      ranking: idx + 1,
+      verdict,
+      matchedSkills,
+      missingSkills: missingSkills.slice(0, 6),
+      summary: `Matched ${matchedSkills.length}/${targetSkills.length} target skills from the job description (${matchScore}% keyword overlap).`,
+    };
+  });
+
+  scored.sort((a, b) => b.matchScore - a.matchScore);
+  return scored.map((c, i) => ({ ...c, ranking: i + 1 }));
 }
 
 export async function POST(req: Request) {
@@ -26,21 +90,24 @@ export async function POST(req: Request) {
       );
     }
 
-    const candidateBriefs = candidates.map((c: CandidateInput, idx: number) => {
-      const truncated = c.resumeText.slice(0, 800);
-      return `--- Candidate ${idx + 1}: ${c.name || `Candidate ${idx + 1}`} ---\n${truncated}`;
-    }).join("\n\n");
+    const candidateBriefs = candidates
+      .slice(0, 20)
+      .map((c: CandidateInput, idx: number) => {
+        const truncated = String(c.resumeText || "").slice(0, 1000);
+        return `--- Candidate ${idx + 1}: ${c.name || `Candidate ${idx + 1}`} ---\n${truncated}`;
+      })
+      .join("\n\n");
 
-    const prompt = `You are an AI Executive Campus Recruiter and ATS Talent screener powered by Ollama.
+    const prompt = `Evaluate and rank each candidate strictly against the Target Job Description below.
+
 Target Job Description:
-${jobDescription.slice(0, 1000)}
+${String(jobDescription).slice(0, 1200)}
 
-Candidates to evaluate and sort:
+Candidates:
 ${candidateBriefs}
 
-Analyze each candidate against the Target Job Description requirements.
-Rank and sort the candidates from HIGHEST match to LOWEST match.
-You MUST return ONLY a valid JSON array of objects strictly following this format:
+Sort from HIGHEST matchScore to LOWEST matchScore and assign ranking 1..N.
+Return ONLY a valid raw JSON array strictly matching this schema:
 [
   {
     "name": "Candidate Name",
@@ -49,39 +116,22 @@ You MUST return ONLY a valid JSON array of objects strictly following this forma
     "verdict": "STRONG MATCH",
     "matchedSkills": ["TypeScript", "Next.js", "PostgreSQL"],
     "missingSkills": ["Docker", "Kubernetes"],
-    "summary": "High alignment with technical stack and demonstrated scalable project throughput."
+    "summary": "Concise evidence-backed alignment summary."
   }
 ]
-Verdicts must be one of: "STRONG MATCH", "POTENTIAL MATCH", "LOW MATCH".
-No markdown backticks, just raw JSON.`;
+Verdicts must be strictly "STRONG MATCH", "POTENTIAL MATCH", or "LOW MATCH".`;
 
-    const aiResponse = await generateAIResponse(prompt);
+    const structured = await generateStructuredJSON(
+      prompt,
+      SortedCandidateSchema,
+      "You are an objective campus recruiter. Output strictly valid JSON array only."
+    );
 
-    let sortedResults = [];
-    try {
-      const cleanJson = aiResponse
-        .replace(/```json/g, "")
-        .replace(/```/g, "")
-        .trim();
-      sortedResults = JSON.parse(cleanJson);
-    } catch (e) {
-      console.warn("Resume sorting JSON parse error, generating benchmark comparison:", e);
-      // Fallback ranking calculation based on keyword overlap
-      sortedResults = candidates.map((c: CandidateInput, idx: number) => ({
-        name: c.name || `Candidate ${idx + 1}`,
-        matchScore: 88 - idx * 7,
-        ranking: idx + 1,
-        verdict: idx === 0 ? "STRONG MATCH" : "POTENTIAL MATCH",
-        matchedSkills: ["Full-Stack Engineering", "TypeScript", "SQL"],
-        missingSkills: ["System Design at Scale"],
-        summary: "Solid technical background with relevant coursework and project portfolio.",
-      }));
-    }
-
-    // Ensure sorted by matchScore descending
-    if (Array.isArray(sortedResults)) {
-      sortedResults.sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
-    }
+    const sortedResults = structured?.data
+      ? [...structured.data]
+          .sort((a, b) => b.matchScore - a.matchScore)
+          .map((c, idx) => ({ ...c, ranking: idx + 1 }))
+      : scoreCandidatesDeterministically(String(jobDescription), candidates);
 
     return NextResponse.json({
       success: true,
@@ -89,7 +139,7 @@ No markdown backticks, just raw JSON.`;
       sortedCandidates: sortedResults,
     });
   } catch (error) {
-    console.error("Resume sorting failed:", error);
-    return NextResponse.json({ error: "Failed to screen resumes" }, { status: 500 });
+    console.error("Resume sorting error:", error);
+    return NextResponse.json({ error: "Failed to sort resumes" }, { status: 500 });
   }
 }

@@ -36,6 +36,15 @@ export default function LandingPage() {
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-medium mb-6">
               <span className="w-1.5 h-1.5 rounded-full bg-indigo-600" />
               <span>Campus Placement Intelligence Workspace</span>
+              <span className="text-slate-300">•</span>
+              <a
+                href="https://github.com/ShivaGanesh1080-ops/PlacePrep-AI"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-indigo-600 hover:underline font-semibold"
+              >
+                by Shiva Ganesh Akku
+              </a>
             </div>
 
             {/* Headline */}
@@ -373,7 +382,7 @@ export default function LandingPage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-8 pt-6 border-t border-slate-100 font-mono text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 mt-8 pt-6 border-t border-slate-100 font-mono text-xs">
             <div>
               <p className="text-slate-400 text-[11px]">RUNTIME</p>
               <p className="text-slate-900 font-semibold mt-0.5">Next.js 16 (App)</p>
@@ -389,6 +398,17 @@ export default function LandingPage() {
             <div>
               <p className="text-slate-400 text-[11px]">DATA &amp; AUTH</p>
               <p className="text-slate-900 font-semibold mt-0.5">Prisma &amp; NextAuth</p>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <p className="text-slate-400 text-[11px]">ARCHITECT &amp; DEV</p>
+              <a
+                href="https://github.com/ShivaGanesh1080-ops/PlacePrep-AI"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-indigo-600 hover:underline font-semibold mt-0.5 inline-block"
+              >
+                Shiva Ganesh Akku
+              </a>
             </div>
           </div>
         </div>
@@ -424,8 +444,20 @@ export default function LandingPage() {
             <span>—</span>
             <span>Campus Placement Intelligence Workspace</span>
           </div>
-          <p className="text-slate-500 text-[11px]">
-            &copy; 2026 Shiva Ganesh Akku • Built for Engineering Students.
+          <p className="text-slate-400 text-[11px] flex flex-wrap items-center gap-1.5">
+            <span>&copy; 2026</span>
+            <span>•</span>
+            <span>
+              Designed &amp; Developed by{" "}
+              <a
+                href="https://github.com/ShivaGanesh1080-ops/PlacePrep-AI"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-white font-semibold hover:text-indigo-400 transition-colors"
+              >
+                Shiva Ganesh Akku
+              </a>
+            </span>
           </p>
         </div>
       </footer>

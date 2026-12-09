@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { generateAIResponse } from "@/lib/gemini";
+import { chatWithOllama, generateAIResponse } from "@/lib/gemini";
+import { buildStudentContext } from "@/lib/student-context";
 
 export async function POST(req: Request) {
   try {
@@ -10,26 +11,70 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { message, history, type } = await req.json();
+    const { message, history, type, targetRole } = await req.json();
+    const studentContext = await buildStudentContext(session.user.id);
 
-    const formattedHistory = (history || [])
-      .map((m: { role: string; content: string }) => `${m.role === "ai" ? "Interviewer" : "Candidate"}: ${m.content}`)
-      .join("\n");
+    const rawHistory: Array<{ role: string; content: string }> = Array.isArray(history)
+      ? history
+      : [];
 
-    const prompt = `You are an expert ${type || "Technical"} interviewer conducting a placement interview.
-Here is the previous conversation:
-${formattedHistory}
+    const normalizedHistory: Array<{ role: "user" | "assistant"; content: string }> =
+      rawHistory.map((m) => ({
+        role: m.role === "assistant" || m.role === "ai" || m.role === "interviewer"
+          ? ("assistant" as const)
+          : ("user" as const),
+        content: String(m.content || ""),
+      }));
 
-Candidate's latest response:
-"${message}"
+    // Ensure the latest user message isn't duplicated if history already ends with it
+    const trimmedMsg = String(message || "").trim();
+    const lastInHistory = normalizedHistory[normalizedHistory.length - 1];
+    const chatMessages =
+      lastInHistory &&
+      lastInHistory.role === "user" &&
+      lastInHistory.content.trim() === trimmedMsg
+        ? normalizedHistory
+        : [...normalizedHistory, { role: "user" as const, content: trimmedMsg }];
+
+    const roundNumber = Math.max(
+      1,
+      chatMessages.filter((m) => m.role === "user").length + 1
+    );
+
+    let stageGuidance = "Warm-up & fundamentals: verify clarity of thought and core baseline.";
+    if (roundNumber === 3 || roundNumber === 4) {
+      stageGuidance =
+        "Core technical/behavioral depth: probe edge cases, time/space trade-offs, failure modes, or concrete STAR actions.";
+    } else if (roundNumber >= 5) {
+      stageGuidance =
+        "Senior follow-up & scalability: challenge assumptions, concurrency/scale limits, or quantified outcomes, and wrap toward final deep dive.";
+    }
+
+    const roleLine = targetRole ? `Target Role: ${String(targetRole).trim()}` : "";
+
+    const systemPrompt = `You are a Staff Engineer conducting a realistic ${type || "Technical"} campus placement interview (currently Round ${roundNumber}).
+${roleLine}
+Stage Objective: ${stageGuidance}
 
 Instructions:
-1. Provide a 1-sentence brief constructive evaluation/acknowledgement of the candidate's response.
-2. Ask the next question relevant to the role and the conversation flow.
-3. Keep the total output brief, realistic, and professional. Ask only ONE question.`;
+1. Give 1-2 crisp sentences of realistic feedback on the candidate's latest answer—if the answer is vague, short, or misses key trade-offs/metrics, politely call out what was missing and probe deeper before moving on.
+2. Ask ONE focused next follow-up or progression question (never ask multiple unrelated questions at once).
+3. Keep the total response concise, direct, and realistic—no generic cheerleading.${studentContext.promptBlock}`;
 
-    const aiResponse = await generateAIResponse(prompt);
-    return NextResponse.json({ message: aiResponse.trim() });
+    const aiResponse =
+      (await chatWithOllama(chatMessages, systemPrompt)) ||
+      (await generateAIResponse(
+        `${chatMessages
+          .slice(-6)
+          .map((m) => `${m.role === "assistant" ? "Interviewer" : "Candidate"}: ${m.content}`)
+          .join("\n")}\nInterviewer:`,
+        systemPrompt
+      ));
+
+    return NextResponse.json({
+      message: aiResponse.trim(),
+      round: roundNumber,
+    });
   } catch (error) {
     console.error("Error continuing interview chat:", error);
     return NextResponse.json({ error: "Failed to process interview response" }, { status: 500 });

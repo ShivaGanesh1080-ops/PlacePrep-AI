@@ -39,6 +39,16 @@ interface CategoryStats {
   bestScore: number | null;
 }
 
+interface MissedQuestion {
+  id: string;
+  category: string;
+  text: string;
+  userSelected: string;
+  correctAnswer: string;
+  explanation: string;
+  attemptId: string;
+}
+
 interface OverallStats {
   totalTests: number;
   averageScore: number;
@@ -51,6 +61,7 @@ interface OverallStats {
     createdAt: string;
   }[];
   categoryStats: Record<string, CategoryStats>;
+  missedQuestions?: MissedQuestion[];
 }
 
 const categories: CategoryInfo[] = [
@@ -545,6 +556,72 @@ export default function TestsPage() {
           </div>
         )}
       </div>
+
+      {/* Mistake Notebook (Spaced Review Loop -> Prep AI Copilot) */}
+      {stats?.missedQuestions && stats.missedQuestions.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Layers className="w-5 h-5 text-rose-500" />
+                Mistake Notebook
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Questions you missed in recent rounds — drill any weak concept directly in Prep AI Copilot.
+              </p>
+            </div>
+            <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 self-start">
+              {stats.missedQuestions.length} to review
+            </span>
+          </div>
+
+          <div className="space-y-3">
+            {stats.missedQuestions.map((mq) => {
+              const copilotPrompt = `I missed this ${mq.category} placement question:\n"${mq.text}"\nMy answer was "${mq.userSelected}", and the correct answer is "${mq.correctAnswer}".\nExplain why the correct answer works and give me 1 quick practice check.`;
+              return (
+                <div
+                  key={mq.id}
+                  className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/60 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {mq.category}
+                      </span>
+                      <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
+                        {mq.text}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div className="px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200/70 text-rose-800">
+                      <span className="font-semibold">Your Answer:</span> {mq.userSelected}
+                    </div>
+                    <div className="px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200/70 text-emerald-800">
+                      <span className="font-semibold">Correct:</span> {mq.correctAnswer}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                    <p className="text-xs text-slate-600 leading-relaxed flex-1">
+                      {mq.explanation}
+                    </p>
+                    <Link
+                      href={`/copilot?q=${encodeURIComponent(copilotPrompt)}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition shrink-0 self-start sm:self-auto"
+                    >
+                      <Bot className="w-3.5 h-3.5" />
+                      <span>Explain in Prep AI</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

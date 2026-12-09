@@ -49,7 +49,7 @@ function parseInlineMarkdown(text: string): React.ReactNode[] {
       tokens.push(
         <code
           key={key}
-          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-100 text-indigo-700 font-mono text-[11px] font-medium border border-slate-200"
+          className="px-1.5 py-0.5 mx-0.5 rounded-md bg-slate-100 text-indigo-700 font-mono text-[11px] font-medium border border-slate-200 break-words inline-block max-w-full align-middle"
         >
           {inner}
         </code>
@@ -131,9 +131,9 @@ export default function FormattedMarkdown({ content }: FormattedMarkdownProps) {
     // Bullet points: * or - or •
     if (trimmed.startsWith("* ") || trimmed.startsWith("- ") || trimmed.startsWith("• ")) {
       elements.push(
-        <div key={`bullet-${index}`} className="flex items-start gap-2 pl-2 my-1 text-slate-700">
+        <div key={`bullet-${index}`} className="flex items-start gap-2 pl-1.5 sm:pl-2 my-1 text-slate-700 min-w-0">
           <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0 mt-1.5" />
-          <div className="flex-1 leading-relaxed">
+          <div className="flex-1 min-w-0 leading-relaxed break-words">
             {parseInlineMarkdown(trimmed.substring(2))}
           </div>
         </div>
@@ -145,11 +145,11 @@ export default function FormattedMarkdown({ content }: FormattedMarkdownProps) {
     const numMatch = trimmed.match(/^(\d+)\.\s+(.*)/);
     if (numMatch) {
       elements.push(
-        <div key={`num-${index}`} className="flex items-start gap-2 pl-2 my-1 text-slate-700">
+        <div key={`num-${index}`} className="flex items-start gap-2 pl-1.5 sm:pl-2 my-1 text-slate-700 min-w-0">
           <span className="font-bold text-indigo-600 text-xs shrink-0 min-w-4">
             {numMatch[1]}.
           </span>
-          <div className="flex-1 leading-relaxed">
+          <div className="flex-1 min-w-0 leading-relaxed break-words">
             {parseInlineMarkdown(numMatch[2])}
           </div>
         </div>
@@ -159,11 +159,11 @@ export default function FormattedMarkdown({ content }: FormattedMarkdownProps) {
 
     // Standard paragraph line
     elements.push(
-      <p key={`p-${index}`} className="leading-relaxed text-slate-700 my-0.5">
+      <p key={`p-${index}`} className="leading-relaxed text-slate-700 my-0.5 break-words">
         {parseInlineMarkdown(line)}
       </p>
     );
   });
 
-  return <div className="space-y-0.5 text-xs text-slate-800">{elements}</div>;
+  return <div className="space-y-0.5 text-[13px] sm:text-xs text-slate-800 min-w-0 break-words">{elements}</div>;
 }

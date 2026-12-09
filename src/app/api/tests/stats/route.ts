@@ -5,6 +5,12 @@ import { prisma } from "@/lib/prisma";
 
 export const dynamic = "force-dynamic";
 
+interface StoredAnswer {
+  questionId: string;
+  selected: string;
+  isCorrect: boolean;
+}
+
 export async function GET() {
   try {
     const session = await getServerSession(authOptions);
@@ -41,7 +47,6 @@ export async function GET() {
       }
     });
 
-    // Find best category
     let bestCatName: string | null = null;
     let highestBest = -1;
     Object.entries(categoryStats).forEach(([cat, data]) => {
@@ -50,6 +55,79 @@ export async function GET() {
         bestCatName = cat;
       }
     });
+
+    // Collect up to 8 unique missed questions from recent attempts for the Mistake Notebook
+    const missedMap = new Map<
+      string,
+      { questionId: string; userSelected: string; attemptId: string; category: string }
+    >();
+
+    for (const att of attempts.slice(0, 10)) {
+      if (missedMap.size >= 8) break;
+      try {
+        const parsed: StoredAnswer[] = JSON.parse(att.answers || "[]");
+        if (!Array.isArray(parsed)) continue;
+        for (const ans of parsed) {
+          if (!ans?.isCorrect && ans?.questionId && !missedMap.has(ans.questionId)) {
+            missedMap.set(ans.questionId, {
+              questionId: ans.questionId,
+              userSelected: ans.selected || "Skipped",
+              attemptId: att.id,
+              category: att.category,
+            });
+            if (missedMap.size >= 8) break;
+          }
+        }
+      } catch {
+        // Ignore malformed legacy answer payloads
+      }
+    }
+
+    let missedQuestions: Array<{
+      id: string;
+      category: string;
+      text: string;
+      userSelected: string;
+      correctAnswer: string;
+      explanation: string;
+      attemptId: string;
+    }> = [];
+
+    if (missedMap.size > 0) {
+      const dbQuestions = await prisma.question.findMany({
+        where: { id: { in: Array.from(missedMap.keys()) } },
+      });
+      const qById = new Map(dbQuestions.map((q) => [q.id, q]));
+
+      missedQuestions = Array.from(missedMap.values())
+        .map((m) => {
+          const q = qById.get(m.questionId);
+          if (!q) return null;
+          const optionLookup: Record<string, string> = {
+            A: q.optionA,
+            B: q.optionB,
+            C: q.optionC,
+            D: q.optionD,
+          };
+          const userOptText = optionLookup[m.userSelected]
+            ? `${m.userSelected}: ${optionLookup[m.userSelected]}`
+            : m.userSelected;
+          const correctOptText = optionLookup[q.answer]
+            ? `${q.answer}: ${optionLookup[q.answer]}`
+            : q.answer;
+
+          return {
+            id: q.id,
+            category: q.category || m.category,
+            text: q.text,
+            userSelected: userOptText,
+            correctAnswer: correctOptText,
+            explanation: q.explanation || "Review the underlying concept in Prep AI Copilot.",
+            attemptId: m.attemptId,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+    }
 
     return NextResponse.json({
       totalTests,
@@ -63,6 +141,7 @@ export async function GET() {
         createdAt: a.createdAt,
       })),
       categoryStats,
+      missedQuestions,
     });
   } catch (error) {
     console.error("Error fetching test stats:", error);

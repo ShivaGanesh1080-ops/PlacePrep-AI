@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useSession, signOut } from "next-auth/react";
+import { PwaInstallButton } from "@/components/PwaManager";
 import {
   LayoutDashboard,
   Brain,
@@ -79,6 +80,7 @@ export default function DashboardLayout({
   const allNavItems = navSections.flatMap((s) => s.items);
   const currentNav = allNavItems.find((item) => isActive(item.href));
   const pageTitle = currentNav?.label || "Workspace";
+  const isCopilotRoute = pathname.startsWith("/copilot");
 
   return (
     <div className="min-h-screen bg-[#FAF6F0] text-[#382418] flex">
@@ -305,8 +307,9 @@ export default function DashboardLayout({
             </div>
           </div>
 
-          {/* Right: Clean Placement Cycle Status Chip */}
+          {/* Right: Install PWA + Placement Cycle Status Chip */}
           <div className="flex items-center gap-2">
+            <PwaInstallButton compact />
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#382418]/10 bg-[#F2E8DA]/50 text-xs text-[#382418]">
               <span className="w-2 h-2 rounded-full bg-[#8EC5FF] animate-pulse" />
               <span className="font-medium text-[11px] hidden sm:inline">
@@ -325,12 +328,36 @@ export default function DashboardLayout({
         </header>
 
         {/* Page Content */}
-        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-20 lg:pb-8 overflow-x-hidden min-w-0">
-          {children}
+        <main
+          className={
+            isCopilotRoute
+              ? "flex-1 h-[calc(100dvh-3.5rem)] p-2 sm:p-4 pb-[calc(4.1rem+env(safe-area-inset-bottom))] lg:pb-4 overflow-hidden min-w-0 flex flex-col"
+              : "flex-1 p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-8 overflow-x-hidden min-w-0 flex flex-col"
+          }
+        >
+          <div className={isCopilotRoute ? "flex-1 min-h-0 flex flex-col" : "flex-1"}>
+            {children}
+          </div>
+          {!isCopilotRoute && (
+            <footer className="mt-8 pt-4 border-t border-[#382418]/8 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#7A6658]">
+              <span>PlacePrep AI • Campus Placement Intelligence</span>
+              <span>
+                Designed &amp; Developed by{" "}
+                <a
+                  href="https://github.com/ShivaGanesh1080-ops/PlacePrep-AI"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-semibold text-[#382418] hover:underline"
+                >
+                  Shiva Ganesh Akku
+                </a>
+              </span>
+            </footer>
+          )}
         </main>
 
-        {/* Mobile Bottom Navigation Bar (Phone-Optimized, Warm Palette) */}
-        <nav className="fixed bottom-0 inset-x-0 z-40 bg-[#FFFFFF]/95 backdrop-blur-md border-t border-[#382418]/10 lg:hidden px-2 py-1.5 flex items-center justify-around shadow-lg">
+        {/* Mobile Bottom Navigation Bar (Phone-Optimized, Safe-Area Aware) */}
+        <nav className="fixed bottom-0 inset-x-0 z-40 bg-[#FFFFFF]/95 backdrop-blur-md border-t border-[#382418]/10 lg:hidden px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around shadow-lg">
           {[
             { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
             { label: "Prep AI", href: "/copilot", icon: Bot },

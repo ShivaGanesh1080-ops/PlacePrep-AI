@@ -1,0 +1,63 @@
+{
+  "runAt": "2026-11-28T12:03:06.287Z",
+  "passed": 5,
+  "total": 6,
+  "results": [
+    {
+      "id": "CN-HDLC-STUFFING",
+      "domain": "Computer Networks",
+      "passed": false,
+      "hasSuggestions": true,
+      "elapsedMs": 22781,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": [
+        "Missing required pattern: /(five|5)\\s+consecutive\\s+1/i"
+      ]
+    },
+    {
+      "id": "OS-BELADY-LRU",
+      "domain": "Operating Systems",
+      "passed": true,
+      "hasSuggestions": true,
+      "elapsedMs": 13497,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": []
+    },
+    {
+      "id": "DBMS-ISOLATION-PHANTOM",
+      "domain": "DBMS",
+      "passed": true,
+      "hasSuggestions": true,
+      "elapsedMs": 17125,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": []
+    },
+    {
+      "id": "DSA-DIJKSTRA-NEGATIVE",
+      "domain": "DSA",
+      "passed": true,
+      "hasSuggestions": true,
+      "elapsedMs": 14887,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": []
+    },
+    {
+      "id": "AI-GENAI-VS-BERT",
+      "domain": "AI / LLMs",
+      "passed": true,
+      "hasSuggestions": true,
+      "elapsedMs": 13562,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": []
+    },
+    {
+      "id": "SANDBOX-CONSOLE-PATTERN",
+      "domain": "Sandbox Safety",
+      "passed": true,
+      "hasSuggestions": true,
+      "elapsedMs": 12772,
+      "provider": "endpoint:https://placeprep-ai.cloud.run",
+      "failures": []
+    }
+  ]
+}

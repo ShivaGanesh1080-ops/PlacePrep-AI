@@ -117,15 +117,69 @@ ${code}`;
   }
 }
 
+// Simple in-memory sliding-window rate limiter per user (15 runs / 60s)
+const executionBuckets = new Map<string, number[]>();
+const RATE_LIMIT_MAX = 15;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+function checkExecutionRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const windowStart = now - RATE_LIMIT_WINDOW_MS;
+  const recent = (executionBuckets.get(userId) || []).filter((ts) => ts > windowStart);
+
+  if (recent.length >= RATE_LIMIT_MAX) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    executionBuckets.set(userId, recent);
+    return { allowed: false, retryAfterSec };
+  }
+
+  recent.push(now);
+  executionBuckets.set(userId, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
 export async function POST(req: Request) {
   try {
-    // Optional session check: allow authenticated students and guest sandbox runs
-    const session = await getServerSession(authOptions).catch(() => null);
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id) {
+      return NextResponse.json(
+        { error: "Authentication required to execute code." },
+        { status: 401 }
+      );
+    }
+
+    const rate = checkExecutionRateLimit(session.user.id);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        {
+          error: `Rate limit exceeded (max ${RATE_LIMIT_MAX} code runs per minute). Please retry in ${rate.retryAfterSec}s.`,
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rate.retryAfterSec) },
+        }
+      );
+    }
 
     const { code, language = "python", input = "" } = await req.json();
 
     if (!code || typeof code !== "string") {
       return NextResponse.json({ error: "Code string is required" }, { status: 400 });
+    }
+
+    if (code.length > 20_000) {
+      return NextResponse.json(
+        { error: "Code exceeds 20,000 character sandbox limit." },
+        { status: 400 }
+      );
+    }
+
+    if (typeof input === "string" && input.length > 4_000) {
+      return NextResponse.json(
+        { error: "Standard input exceeds 4,000 character limit." },
+        { status: 400 }
+      );
     }
 
     const lang = (language || "python").toLowerCase().trim();

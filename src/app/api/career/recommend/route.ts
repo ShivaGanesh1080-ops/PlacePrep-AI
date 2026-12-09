@@ -1,10 +1,27 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { generateAIResponse } from "@/lib/gemini";
+import { generateStructuredJSON } from "@/lib/gemini";
 
 export const dynamic = "force-dynamic";
+
+const CareerRecommendSchema = z.object({
+  careers: z
+    .array(
+      z.object({
+        title: z.string(),
+        match: z.number().min(0).max(100),
+        description: z.string(),
+        skills: z.array(z.string()).min(1),
+        roadmap: z.array(z.string()).min(1),
+      })
+    )
+    .min(1),
+  skillGaps: z.array(z.string()),
+  summary: z.string(),
+});
 
 export async function GET() {
   try {
@@ -65,8 +82,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Branch is required." }, { status: 400 });
     }
 
-    const prompt = `You are an expert career counselor and placement director at a premier engineering university.
-Analyze the following student profile and recommend the top 5 career paths most suitable for campus placements.
+    const prompt = `Analyze the following student profile and recommend 4-5 realistic campus placement career pathways tailored specifically to their skills, CGPA, and branch.
 
 Student Profile:
 - Skills: ${skills.join(", ")}
@@ -75,7 +91,7 @@ Student Profile:
 - CGPA: ${cgpa}
 - Branch: ${branch}
 
-You MUST return ONLY a valid raw JSON object strictly adhering to this structure:
+Return ONLY valid raw JSON adhering strictly to this schema:
 {
   "careers": [
     {
@@ -87,53 +103,48 @@ You MUST return ONLY a valid raw JSON object strictly adhering to this structure
         "Master advanced data structures and algorithms",
         "Deep dive into distributed systems patterns",
         "Build a production multi-tenant web application",
-        "Practice high-frequency mock system design interviews"
+        "Practice mock system design interviews"
       ]
     }
   ],
-  "skillGaps": ["System Design", "Cloud Infrastructure (AWS/GCP)", "Docker & CI/CD"],
-  "summary": "High-level strategic career roadmap summarizing strengths and high-priority learning areas."
-}
-No markdown backticks, just raw JSON.`;
+  "skillGaps": ["System Design", "Docker & CI/CD"],
+  "summary": "Strategic 2-sentence career roadmap tailored to this student."
+}`;
 
-    const aiResponse = await generateAIResponse(prompt);
+    const structured = await generateStructuredJSON(
+      prompt,
+      CareerRecommendSchema,
+      "You are an expert engineering placement director. Return ONLY valid raw JSON."
+    );
 
-    let parsed = {
+    const parsed = structured?.data ?? {
       careers: [
         {
           title: "Full-Stack Software Engineer",
-          match: 94,
-          description: "Design high-performance web systems and full-stack cloud products.",
-          skills: ["TypeScript", "Next.js", "React", "PostgreSQL", "REST APIs"],
+          match: 88,
+          description: `Build end-to-end web systems leveraging ${skills.slice(0, 3).join(", ")}.`,
+          skills: skills.slice(0, 5),
           roadmap: [
-            "Master modern Next.js 14 server components & streaming",
-            "Refine SQL transaction isolation and indexing strategies",
-            "Build real-time event-driven apps",
-            "Prepare for campus coding rounds and DSA",
+            "Master core DSA patterns and timed coding problems",
+            "Strengthen relational database indexing and transactional APIs",
+            "Deploy a containerized full-stack project with automated tests",
           ],
         },
         {
-          title: "AI & Systems Engineer",
-          match: 86,
-          description: "Integrate LLMs and vector search retrieval into scalable backend applications.",
-          skills: ["Python", "FastAPI", "RAG", "Embeddings", "Docker"],
+          title: "Backend & Systems Engineer",
+          match: 82,
+          description: "Engineer reliable APIs, caching layers, and cloud deployments.",
+          skills: ["SQL", "REST APIs", "Docker", "System Design"],
           roadmap: [
-            "Study transformer architecture and embeddings math",
-            "Implement production RAG pipelines",
-            "Optimize inference latency and token costs",
+            "Study OS concurrency, networking, and DBMS internals",
+            "Practice low-level and high-level system design rounds",
+            "Add integration tests and CI/CD pipelines to your projects",
           ],
         },
       ],
-      skillGaps: ["Distributed Caching (Redis)", "Microservices Architecture", "Kubernetes"],
-      summary: "Your engineering foundation is exceptionally strong. Focus on scaling projects to demonstrate production readiness to Tier-1 campus recruiters.",
+      skillGaps: ["System Design", "Docker & CI/CD", "Automated Testing"],
+      summary: `Profile shows solid foundation in ${skills.slice(0, 3).join(", ")} (${cgpa} CGPA, ${branch}). Focus on system design trade-offs and timed DSA rounds.`,
     };
-
-    try {
-      const cleanJson = aiResponse.replace(/```json/g, "").replace(/```/g, "").trim();
-      parsed = JSON.parse(cleanJson);
-    } catch (e) {
-      console.warn("AI JSON parse error in career recommend, using fallback:", e);
-    }
 
     const recommendation = await prisma.careerRecommendation.create({
       data: {
@@ -143,7 +154,6 @@ No markdown backticks, just raw JSON.`;
       },
     });
 
-    // Update student profile
     await prisma.studentProfile.upsert({
       where: { userId: session.user.id },
       update: {

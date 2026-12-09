@@ -2,7 +2,12 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { chatWithOllama, generateAIResponse } from "@/lib/gemini";
+import {
+  chatWithOllama,
+  generateAIResponse,
+  streamChatResponse,
+} from "@/lib/gemini";
+import { buildStudentContext } from "@/lib/student-context";
 
 export const dynamic = "force-dynamic";
 
@@ -123,7 +128,7 @@ async function getAuthenticatedDbUser() {
 
 export async function POST(req: Request) {
   try {
-    const { messages, conversationId } = await req.json();
+    const { messages, conversationId, stream: wantStream } = await req.json();
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "Messages array required" }, { status: 400 });
@@ -133,8 +138,13 @@ export async function POST(req: Request) {
     const userContent = lastUserMessage?.content || "";
     const userImage = lastUserMessage?.image || null;
 
-    // 1. Resolve logged-in DB user (graceful fallback)
+    // 1. Resolve logged-in DB user & personalized placement context
     const dbUser = await getAuthenticatedDbUser();
+    const studentContext = dbUser
+      ? await buildStudentContext(dbUser.id)
+      : { promptBlock: "" };
+    const effectiveSystemPrompt = `${SYSTEM_PROMPT}${studentContext.promptBlock}`;
+
     let conversation: { id: string; title: string } | null = null;
 
     // 2. Safely create or locate conversation thread in database
@@ -155,7 +165,6 @@ export async function POST(req: Request) {
           });
         }
 
-        // Save incoming user message
         await prisma.chatMessage.create({
           data: {
             conversationId: conversation.id,
@@ -165,7 +174,6 @@ export async function POST(req: Request) {
           },
         });
 
-        // Auto-title thread from first prompt if "New Chat"
         if (conversation.title === "New Chat" && userContent) {
           const generatedTitle = generateTitleFromPrompt(userContent);
           await prisma.chatConversation.update({
@@ -178,48 +186,104 @@ export async function POST(req: Request) {
       }
     }
 
-    // 3. Generate AI Response
+    const persistAssistantReply = async (content: string) => {
+      if (dbUser && conversation && content.trim()) {
+        try {
+          await prisma.chatMessage.create({
+            data: {
+              conversationId: conversation.id,
+              role: "assistant",
+              content,
+            },
+          });
+
+          await prisma.chatConversation.update({
+            where: { id: conversation.id },
+            data: { updatedAt: new Date() },
+          });
+        } catch (dbErr) {
+          console.warn("Database assistant save error:", dbErr);
+        }
+      }
+    };
+
+    // 3A. Streaming SSE mode
+    if (wantStream) {
+      const encoder = new TextEncoder();
+      const convId = conversation?.id || null;
+
+      const sseStream = new ReadableStream({
+        async start(controller) {
+          const sendEvent = (event: string, data: unknown) => {
+            controller.enqueue(
+              encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+            );
+          };
+
+          sendEvent("meta", { conversationId: convId });
+          let fullResponse = "";
+
+          try {
+            for await (const chunk of streamChatResponse(messages, effectiveSystemPrompt)) {
+              if (req.signal?.aborted) break;
+              fullResponse += chunk;
+              sendEvent("delta", { text: chunk });
+            }
+
+            if (!fullResponse.trim()) {
+              fullResponse =
+                "I'm ready to help with your placement prep. Ask any DSA, OS, DBMS, Networking, or System Design question.";
+              sendEvent("delta", { text: fullResponse });
+            }
+
+            await persistAssistantReply(fullResponse);
+            sendEvent("done", { response: fullResponse, conversationId: convId });
+          } catch (streamErr) {
+            console.error("Copilot SSE stream error:", streamErr);
+            if (!fullResponse.trim()) {
+              fullResponse =
+                "I'm having a brief issue reaching the AI inference engine. Please try asking again in a moment.";
+              sendEvent("delta", { text: fullResponse });
+            }
+            await persistAssistantReply(fullResponse);
+            sendEvent("done", { response: fullResponse, conversationId: convId });
+          } finally {
+            controller.close();
+          }
+        },
+      });
+
+      return new Response(sseStream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        },
+      });
+    }
+
+    // 3B. Standard JSON mode (backward compatible)
     let aiResponse = "";
     try {
-      // Try multi-turn chat with Cloudflare / Ollama first
-      const chatResponse = await chatWithOllama(messages, SYSTEM_PROMPT);
+      const chatResponse = await chatWithOllama(messages, effectiveSystemPrompt);
 
       if (chatResponse) {
         aiResponse = chatResponse;
       } else {
-        // Fallback single-turn generate
         const conversationHistory = messages
           .slice(-6)
           .map((m: { role: string; content: string }) => `${m.role === "user" ? "Student" : "Copilot"}: ${m.content}`)
           .join("\n");
 
         const fallbackPrompt = `${conversationHistory}\nStudent: ${userContent}\nCopilot:`;
-        aiResponse = await generateAIResponse(fallbackPrompt, SYSTEM_PROMPT);
+        aiResponse = await generateAIResponse(fallbackPrompt, effectiveSystemPrompt);
       }
     } catch (aiErr) {
       console.error("AI Generation error:", aiErr);
       aiResponse = "I'm having a brief issue reaching the AI inference engine. Please try asking again in a moment.";
     }
 
-    // 4. Safely save Assistant Response to database
-    if (dbUser && conversation) {
-      try {
-        await prisma.chatMessage.create({
-          data: {
-            conversationId: conversation.id,
-            role: "assistant",
-            content: aiResponse,
-          },
-        });
-
-        await prisma.chatConversation.update({
-          where: { id: conversation.id },
-          data: { updatedAt: new Date() },
-        });
-      } catch (dbErr) {
-        console.warn("Database assistant save error:", dbErr);
-      }
-    }
+    await persistAssistantReply(aiResponse);
 
     return NextResponse.json({
       response: aiResponse,

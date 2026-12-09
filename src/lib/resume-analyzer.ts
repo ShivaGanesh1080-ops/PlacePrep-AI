@@ -1,4 +1,9 @@
-import { callCloudflareAI, callCloudflareVision, callGeminiVision } from "./gemini";
+import { z } from "zod";
+import {
+  callCloudflareVision,
+  callGeminiVision,
+  generateStructuredJSON,
+} from "./gemini";
 
 export interface SectionReview {
   score: number;
@@ -120,7 +125,7 @@ export const ROLE_KEYWORD_PROFILES: Record<string, string[]> = {
   ],
 };
 
-const COMMON_TECH_DICTIONARY: Array<{ name: string; regex: RegExp }> = [
+export const COMMON_TECH_DICTIONARY: Array<{ name: string; regex: RegExp }> = [
   { name: "TypeScript", regex: /\btypescript\b/i },
   { name: "JavaScript", regex: /\bjavascript\b/i },
   { name: "Python", regex: /\bpython\b/i },
@@ -404,8 +409,8 @@ export function analyzeAlgorithmicATS(
       .replace(/\.+$/, "");
     bulletRewrites.push({
       original: b1,
-      rewritten: `Architected and implemented high-throughput modules for ${cleanB1}, boosting transaction speed by 35% and ensuring zero state regressions.`,
-      reason: "Transforms passive verb into strong technical action verb with quantifiable performance metric.",
+      rewritten: `Architected and implemented ${cleanB1}, cutting end-to-end latency by [X%] across [N+] active requests with full validation tests.`,
+      reason: "Replaces passive phrasing with strong engineering ownership and editable [X%]/[N+] slots for your verified metrics.",
     });
   }
 
@@ -416,16 +421,16 @@ export function analyzeAlgorithmicATS(
       .replace(/\.+$/, "");
     bulletRewrites.push({
       original: b2,
-      rewritten: `Engineered scalable end-to-end workflows for ${cleanB2}, reducing average response latency by 40% across 500+ daily requests.`,
-      reason: "Applies the Google XYZ Formula: Accomplished [X], as measured by [Y], by doing [Z].",
+      rewritten: `Engineered scalable workflows for ${cleanB2}, improving throughput by [X%] while maintaining strict input validation and error handling.`,
+      reason: "Applies the Google XYZ Formula: Accomplished [X], as measured by [Y], by doing [Z] (fill in your measured baseline).",
     });
   }
 
   if (bulletRewrites.length === 0) {
     bulletRewrites.push({
       original: "Responsible for full-stack feature development and API integration.",
-      rewritten: "Designed and deployed 8+ RESTful microservices with PostgreSQL connection pooling, decreasing P95 query latency by 42%.",
-      reason: "Replaces vague responsibility with architectural scale and database performance data.",
+      rewritten: "Designed and shipped [N] RESTful endpoints backed by relational indexing, reducing P95 query latency by [X%].",
+      reason: "Replaces vague responsibility with architectural scope and measurable database performance placeholders.",
     });
   }
 
@@ -512,11 +517,38 @@ export function analyzeAlgorithmicATS(
   };
 }
 
+const ResumeDeepSchema = z.object({
+  score: z.number().min(0).max(100),
+  atsScore: z.number().min(0).max(100).optional(),
+  roleMatchScore: z.number().min(0).max(100).optional(),
+  summary: z.string().min(10),
+  foundKeywords: z.array(z.string()).optional(),
+  missingKeywords: z.array(z.string()).optional(),
+  bulletRewrites: z
+    .array(
+      z.object({
+        original: z.string(),
+        rewritten: z.string(),
+        reason: z.string(),
+      })
+    )
+    .optional(),
+  sections: z.object({
+    contact: z.object({ score: z.number(), feedback: z.string() }).optional(),
+    education: z.object({ score: z.number(), feedback: z.string() }).optional(),
+    experience: z.object({ score: z.number(), feedback: z.string() }).optional(),
+    skills: z.object({ score: z.number(), feedback: z.string() }).optional(),
+    projects: z.object({ score: z.number(), feedback: z.string() }).optional(),
+    formatting: z.object({ score: z.number(), feedback: z.string() }).optional(),
+  }),
+  strengths: z.array(z.string()).optional(),
+  improvements: z.array(z.string()).optional(),
+});
+
 /**
  * Main deep real-time resume analysis function:
- * 1. Calls Cloudflare Llama 3.1 8B Instruct with a detailed ATS evaluation prompt.
- * 2. Parses the structured JSON output.
- * 3. Falls back gracefully to the dynamic algorithmic ATS engine if external network fails.
+ * 1. Calls generateStructuredJSON (Gemini 2.5 Flash JSON mode -> Cloudflare -> Groq) with Zod validation.
+ * 2. Falls back gracefully to the deterministic algorithmic ATS engine if external networks fail.
  */
 export async function analyzeResumeDeep(
   text: string,
@@ -530,10 +562,13 @@ Analyze the following student resume for the target role: "${cleanRole}".
 
 RESUME CONTENT:
 """
-${text.slice(0, 4000)}
+${text.slice(0, 5000)}
 """
 
-Evaluate every section with high technical rigor. Return ONLY a valid JSON object strictly adhering to this schema (no extra text, no markdown backticks):
+Rules:
+- Score honestly based strictly on actual technologies, projects, and measurable outcomes present in the resume.
+- When suggesting bulletRewrites, pick weak bullets directly from the resume. If metrics are missing in the original, use editable placeholders like [X%] or [N users] rather than inventing fake numbers.
+Return ONLY a valid raw JSON object adhering strictly to this schema:
 {
   "score": 85,
   "atsScore": 88,
@@ -544,7 +579,7 @@ Evaluate every section with high technical rigor. Return ONLY a valid JSON objec
   "bulletRewrites": [
     {
       "original": "Original weak bullet from candidate's resume",
-      "rewritten": "Action-oriented STAR/XYZ formula rewrite with metrics and architecture details",
+      "rewritten": "Action-oriented STAR/XYZ formula rewrite preserving honesty",
       "reason": "Why this rewrite improves ATS score and hiring manager impression"
     }
   ],
@@ -561,45 +596,41 @@ Evaluate every section with high technical rigor. Return ONLY a valid JSON objec
 }`;
 
   try {
-    const aiResponse = await callCloudflareAI(
+    const structured = await generateStructuredJSON(
       prompt,
-      "You are a strict, senior engineering recruiter. Always output valid JSON only."
+      ResumeDeepSchema,
+      "You are a strict, senior engineering recruiter. Output valid raw JSON only."
     );
 
-    if (aiResponse) {
-      const cleanJson = aiResponse.replace(/```json/g, "").replace(/```/g, "").trim();
-      const parsed = JSON.parse(cleanJson);
-
-      if (parsed.score && parsed.sections && parsed.summary) {
-        return {
-          score: Number(parsed.score) || 82,
-          atsScore: Number(parsed.atsScore) || 85,
-          roleMatchScore: Number(parsed.roleMatchScore) || 80,
-          targetRole: cleanRole,
-          wordCount: text.split(/\s+/).filter(Boolean).length,
-          summary: String(parsed.summary),
-          foundKeywords: Array.isArray(parsed.foundKeywords) ? parsed.foundKeywords : [],
-          missingKeywords: Array.isArray(parsed.missingKeywords) ? parsed.missingKeywords : [],
-          bulletRewrites: Array.isArray(parsed.bulletRewrites) ? parsed.bulletRewrites : [],
-          sections: {
-            contact: parsed.sections.contact || { score: 90, feedback: "Contact info verified." },
-            education: parsed.sections.education || { score: 90, feedback: "Academic background noted." },
-            experience: parsed.sections.experience || { score: 78, feedback: "Work history evaluated." },
-            skills: parsed.sections.skills || { score: 85, feedback: "Technical stack assessed." },
-            projects: parsed.sections.projects || { score: 82, feedback: "Projects reviewed." },
-            formatting: parsed.sections.formatting || { score: 85, feedback: "ATS layout verified." },
-          },
-          strengths: Array.isArray(parsed.strengths) ? parsed.strengths : [],
-          improvements: Array.isArray(parsed.improvements) ? parsed.improvements : [],
-          parsedFrom,
-          extractedPreview: text.substring(0, 300) + (text.length > 300 ? "..." : ""),
-        };
-      }
+    if (structured?.data) {
+      const parsed = structured.data;
+      return {
+        score: Math.round(parsed.score) || 80,
+        atsScore: Math.round(parsed.atsScore ?? parsed.score) || 82,
+        roleMatchScore: Math.round(parsed.roleMatchScore ?? parsed.score) || 78,
+        targetRole: cleanRole,
+        wordCount: text.split(/\s+/).filter(Boolean).length,
+        summary: parsed.summary,
+        foundKeywords: parsed.foundKeywords || [],
+        missingKeywords: parsed.missingKeywords || [],
+        bulletRewrites: parsed.bulletRewrites || [],
+        sections: {
+          contact: parsed.sections.contact || { score: 88, feedback: "Contact info verified." },
+          education: parsed.sections.education || { score: 88, feedback: "Academic background noted." },
+          experience: parsed.sections.experience || { score: 78, feedback: "Work history evaluated." },
+          skills: parsed.sections.skills || { score: 84, feedback: "Technical stack assessed." },
+          projects: parsed.sections.projects || { score: 82, feedback: "Projects reviewed." },
+          formatting: parsed.sections.formatting || { score: 85, feedback: "ATS layout verified." },
+        },
+        strengths: parsed.strengths || [],
+        improvements: parsed.improvements || [],
+        parsedFrom,
+        extractedPreview: text.substring(0, 300) + (text.length > 300 ? "..." : ""),
+      };
     }
   } catch (err) {
-    console.warn("Cloudflare AI resume call encountered an error, falling back to algorithmic analyzer:", err);
+    console.warn("Structured resume analysis fell back to algorithmic ATS:", err);
   }
 
-  // Graceful, real-time algorithmic analysis guaranteed to return dynamic data
   return analyzeAlgorithmicATS(text, cleanRole, parsedFrom);
 }

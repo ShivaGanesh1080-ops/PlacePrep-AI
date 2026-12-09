@@ -2,11 +2,18 @@
   "name": "placement-portal",
   "version": "0.1.0",
   "private": true,
+  "author": "Shiva Ganesh Akku <https://github.com/ShivaGanesh1080-ops>",
+  "homepage": "https://placeprep-ai.cloud.run",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ShivaGanesh1080-ops/PlacePrep-AI.git"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "eval:guardrails": "node scripts/eval-guardrails.mjs"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",

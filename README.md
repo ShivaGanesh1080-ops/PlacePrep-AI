@@ -1,36 +1,34 @@
 # PlacePrep AI — AI-Driven Placement Preparation & Career Recommendation Portal
 
-A production-grade, full-stack placement readiness platform powered by Next.js, Google Gemini AI, Prisma ORM, and Tailwind CSS. Built to give engineering students a competitive edge in campus recruitments with AI-guided career roadmaps, real-time mock interviews, ATS resume analysis, timed aptitude test rounds, and company drive tracking.
+**Designed & Developed by [Shiva Ganesh Akku](https://github.com/ShivaGanesh1080-ops)** (`ShivaGanesh1080-ops`)  
+Live Portal: [https://placeprep-ai.cloud.run/](https://placeprep-ai.cloud.run/) • Repository: [ShivaGanesh1080-ops/PlacePrep-AI](https://github.com/ShivaGanesh1080-ops/PlacePrep-AI)
+
+A full-stack placement readiness platform engineered with Next.js 16 (App Router + Turbopack), Google Gemini 2.5 Flash, Cloudflare Workers AI, Prisma ORM, and Tailwind CSS. Built end-to-end by **Shiva Ganesh Akku** to give engineering students a unified workspace for domain-guarded AI mentoring, timed aptitude practice, spoken/STAR mock interviews, ATS resume auditing, and campus drive tracking.
 
 ---
 
 ## 🌟 Key Highlights & Modules
 
-### 1. 🧠 AI Career Recommendation Engine
-- Analyzes candidate technical skills, interests, strengths, CGPA, and branch using **Google Gemini 1.5 Flash**.
-- Computes percentage match scores across top tech roles (SDE, Systems Engineer, Data Scientist, AI Engineer, Cloud Architect).
-- Identifies **Skill Gaps** and generates a numbered, step-by-step preparation roadmap.
-- Fallback resilience allows the portal to operate even without an external API key.
+### 1. 🤖 Prep AI Copilot & Executable Sandbox (`/copilot`)
+- Streaming SSE AI mentor (`Gemini 2.5 Flash` + `Cloudflare Workers AI` Qwen 2.5 Coder 32B / Llama 3.3 70B cascade) grounded in each student's profile, aptitude gaps, and resume keywords.
+- Enforces strict CS domain guardrails across DSA, Operating Systems, DBMS, Computer Networks, and AI fundamentals.
+- Includes an integrated code execution sandbox (`/api/code/run`) with rate limiting and reproducible guardrail evaluations (`npm run eval:guardrails`).
 
-### 2. 📝 Aptitude Assessment Engine
-- Categorized practice rounds:
-  - **Quantitative Aptitude** (Time & Work, Permutations, Percentages, Ratios, Speed & Distance)
-  - **Verbal Ability** (Vocabulary, Grammar, Idioms, Subject-Verb Agreement, Syntax)
-  - **Logical Reasoning** (Number Series, Blood Relations, Syllogisms, Direction Sense, Coding-Decoding)
-  - **Technical (Computer Science)** (Data Structures, Algorithms, OS, DBMS, Networks, System Design)
-- **120 pre-seeded real placement questions** with four options, auto-evaluated scoring, and concept explanations.
-- Timed assessment mode, unanswered tracking, and detailed answer review keys.
+### 2. 🧠 AI Career Recommendation Engine (`/career`)
+- Analyzes candidate technical skills, interests, strengths, CGPA, and branch using structured JSON + Zod validation.
+- Computes percentage match scores across top tech roles, identifies skill gaps, and builds step-by-step roadmaps.
 
-### 3. 🎤 AI Mock Interview Simulator
-- Realistic chat interface for **Technical**, **HR**, and **Behavioral** interviews.
-- AI interviewer asks targeted single questions, acknowledges candidate answers, and conducts multi-turn interviews.
-- Post-interview evaluation provides an overall score out of 100, executive feedback, strengths, and priority areas for improvement.
+### 3. 📝 Aptitude Assessment Engine & Mistake Notebook (`/tests`)
+- Categorized timed practice rounds across **Quantitative**, **Verbal**, **Logical**, and **Technical (Core CS)** with **120 pre-seeded questions** plus on-demand custom test generation.
+- Surfaces missed questions in a **Mistake Notebook** with 1-click **Explain in Prep AI** deep links.
 
-### 4. 📄 ATS Resume Analyzer & Scorer
-- Evaluates resumes for Applicant Tracking System (ATS) parsers.
-- Yields an Overall Score and ATS Pass Rate.
-- Granular breakdown of individual sections: **Contact, Education, Experience, Skills, Projects, Formatting**.
-- Generates high-priority actionable recommendations.
+### 4. 🎤 Spoken & STAR Mock Interview Simulator (`/interview`)
+- Realistic multi-turn **Technical**, **HR**, and **Behavioral** interviews with browser voice dictation (SpeechRecognition), optional voice read-aloud, and round-aware probing.
+- Post-interview evaluation scores candidates on overall readiness plus individual **Situation, Task, Action, Result (STAR)** rubrics.
+
+### 5. 📄 ATS Resume Intelligence & Bulk Sorter (`/resume`)
+- Parses uploaded PDF (`pdf-parse`), DOCX (`mammoth`), image, or plain-text resumes and evaluates Contact, Education, Experience, Skills, Projects, and Formatting against target roles.
+- Includes batch candidate ranking against a job description via structured AI evaluation and deterministic keyword-overlap scoring.
 
 ### 5. 🏢 Campus Recruitment & Company Tracker
 - Pre-seeded with 10 top recruiters: **Google, Microsoft, Amazon, Atlassian, Flipkart, Adobe, Goldman Sachs, Deloitte, Infosys, TCS**.
@@ -93,7 +91,13 @@ GEMINI_API_KEY=""
 Push the schema to SQLite and populate 120 questions, 10 companies, and demo users:
 ```bash
 npx prisma db push
-node prisma/seed.ts
+node prisma/seed.js
+```
+
+### 5. Guardrail Evaluation Suite
+Verify the Copilot's CS & AI domain guardrails against tricky edge-case prompts:
+```bash
+npm run eval:guardrails
 ```
 
 ### 5. Run the Application
