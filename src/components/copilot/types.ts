@@ -71,7 +71,7 @@ export const QUICK_START_CARDS = [
 
 export function parseMessageContent(rawContent: string): ParsedMessage {
   const tagRegex =
-    /(?:<<<SUGGESTIONS>>>|\*\*Suggested Follow-ups:?\*\*|### Suggested Follow-ups)/i;
+    /(?:<<<SUGGESTIONS>>>|(?:###\s*|\*\*)?(?:Suggested\s+)?Follow[- ]?up Questions:?(?:\*\*)?|\*\*Suggested Follow-ups:?\*\*|### Suggested Follow-ups)/i;
   const match = tagRegex.exec(rawContent);
 
   if (!match) {

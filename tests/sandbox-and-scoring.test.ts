@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { buildSandboxEnv, isDesktopGuiOrPlotCode } from "@/lib/sandbox";
+import { buildSandboxEnv, detectJavaClassNames, isDesktopGuiOrPlotCode } from "@/lib/sandbox";
 import { evaluateTestAnswers } from "@/lib/test-scoring";
 
 describe("code execution sandbox hardening", () => {
@@ -29,6 +29,25 @@ describe("code execution sandbox hardening", () => {
     expect(isDesktopGuiOrPlotCode("python", "import matplotlib.pyplot as plt\nplt.show()")).toBe(true);
     expect(isDesktopGuiOrPlotCode("python3", "for i in range(5): print('*' * i)")).toBe(false);
     expect(isDesktopGuiOrPlotCode("cpp", "int main() { return 0; }")).toBe(false);
+  });
+
+  it("detects Java public class and main entrypoint class accurately", () => {
+    expect(
+      detectJavaClassNames(
+        "class Person {}\npublic class Main {\n  public static void main(String[] args) {}\n}"
+      )
+    ).toEqual({ fileClass: "Main", mainClass: "Main" });
+
+    expect(
+      detectJavaClassNames(
+        "public class Solution {\n  public static void main(String[] args) {}\n}"
+      )
+    ).toEqual({ fileClass: "Solution", mainClass: "Solution" });
+
+    expect(detectJavaClassNames("class Demo {\n  void f() {}\n}")).toEqual({
+      fileClass: "Demo",
+      mainClass: "Demo",
+    });
   });
 });
 

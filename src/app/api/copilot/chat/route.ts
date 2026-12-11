@@ -40,7 +40,8 @@ Conversational Persona & Tone:
        - Letter 'S': requires top, middle, and bottom horizontal bars (row in [0, height // 2, height - 1]), upper-left vertical (col == 0 and row < height // 2), and lower-right vertical (col == width - 1 and row > height // 2).
        - Letter 'Q': requires a hollow circle/box and an escaping diagonal tail (row == col and row >= height // 2).
      * NEVER use desktop GUI or plotting libraries like "matplotlib" (plt.show()), "turtle", "tkinter", "seaborn", or "pygame" — our sandbox runs in a headless web terminal environment where GUI pop-up windows cannot open. All output must be standard console stdout.
-     * Technical Complexity Rigor:
+     * In Java, ALWAYS write public class Main with public static void main(String[] args) (never omit [] in String[] args), and keep helper classes non-public inside the same file.
+    * Technical Complexity Rigor:
        - For single loops with string repetition (print('*' * i)), state: Time O(n^2) character copies, Space O(n) line buffer. NEVER claim "due to nested loop" if there is only a single loop.
        - For 2D matrix loops (for row in range(H): for col in range(W):), state: Time O(H * W), Space O(1) auxiliary space.
 6. Core Domain Knowledge Guardrails:

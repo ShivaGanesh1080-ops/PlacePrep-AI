@@ -27,9 +27,9 @@ RUN npx prisma db push --skip-generate
 RUN node prisma/seed.js
 RUN npm run build
 
-# Stage 3: Minimal Production Runner (Python 3 + C/C++ g++ + Node.js native runtimes)
+# Stage 3: Minimal Production Runner (Python 3 + C/C++ g++ + Java OpenJDK 17 + Node.js native runtimes)
 FROM node:20-alpine AS runner
-RUN apk add --no-cache libc6-compat openssl python3 py3-pip g++ && ln -sf /usr/bin/python3 /usr/bin/python
+RUN apk add --no-cache libc6-compat openssl python3 py3-pip g++ openjdk17-jdk && ln -sf /usr/bin/python3 /usr/bin/python
 WORKDIR /app
 
 ENV NODE_ENV=production

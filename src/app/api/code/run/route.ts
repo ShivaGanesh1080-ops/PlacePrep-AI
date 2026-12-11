@@ -7,7 +7,7 @@ import os from "node:os";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { callCloudflareAI } from "@/lib/gemini";
 import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
-import { buildSandboxEnv, isDesktopGuiOrPlotCode } from "@/lib/sandbox";
+import { buildSandboxEnv, detectJavaClassNames, isDesktopGuiOrPlotCode } from "@/lib/sandbox";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -369,8 +369,164 @@ export async function POST(req: Request) {
       return NextResponse.json(sim);
     }
 
-    // 5. Java Execution
+    interface SandboxedProcessResult {
+  spawned: boolean;
+  exitCode: number | null;
+  timedOut: boolean;
+  stdout: string;
+  stderr: string;
+  executionTimeMs: number;
+}
+
+function runSandboxedProcess(
+  command: string,
+  args: string[],
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    input?: string;
+    timeoutMs?: number;
+  }
+): Promise<SandboxedProcessResult> {
+  const startTime = Date.now();
+  const timeoutMs = options.timeoutMs ?? 7000;
+
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+
+    const finish = (result: Omit<SandboxedProcessResult, "executionTimeMs">) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ...result, executionTimeMs: Date.now() - startTime });
+    };
+
+    const cp = getChildProcess();
+    const child = cp.spawn(command, args, {
+      windowsHide: true,
+      cwd: options.cwd,
+      env: options.env,
+    });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+
+    if (options.input && child.stdin) {
+      child.stdin.write(
+        options.input.endsWith("\n") ? options.input : options.input + "\n"
+      );
+      child.stdin.end();
+    } else if (child.stdin) {
+      child.stdin.end();
+    }
+
+    child.stdout.on("data", (data: Buffer | string) => {
+      stdout += data.toString();
+      if (stdout.length > 50_000) {
+        stdout = stdout.substring(0, 50_000) + "\n...[Output truncated]";
+        child.kill();
+      }
+    });
+
+    child.stderr.on("data", (data: Buffer | string) => {
+      stderr += data.toString();
+      if (stderr.length > 20_000) {
+        stderr = stderr.substring(0, 20_000) + "\n...[Error truncated]";
+      }
+    });
+
+    child.on("error", () => {
+      clearTimeout(timer);
+      finish({
+        spawned: false,
+        exitCode: null,
+        timedOut: false,
+        stdout: "",
+        stderr: "",
+      });
+    });
+
+    child.on("close", (exitCode: number | null) => {
+      clearTimeout(timer);
+      finish({
+        spawned: true,
+        exitCode,
+        timedOut,
+        stdout,
+        stderr: stderr.trim(),
+      });
+    });
+  });
+}
+
+// 5. Native Java Compilation & Execution (javac + java) with LLM fallback only if JDK absent
     if (lang.includes("java")) {
+      const { fileClass, mainClass } = detectJavaClassNames(code);
+      const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "placeprep_java_"));
+      const sandboxEnv = buildSandboxEnv(runDir);
+      const javaSrc = path.join(runDir, `${fileClass}.java`);
+
+      try {
+        await fs.writeFile(javaSrc, code, "utf-8");
+
+        const compileRes = await runSandboxedProcess(
+          "javac",
+          ["-J-Xmx256m", "-encoding", "UTF-8", javaSrc],
+          { cwd: runDir, env: sandboxEnv, timeoutMs: 10_000 }
+        );
+
+        if (compileRes.spawned) {
+          if (compileRes.timedOut) {
+            return NextResponse.json({
+              success: false,
+              output: "",
+              error: "Java compilation timed out.",
+              executionTimeMs: compileRes.executionTimeMs,
+            });
+          }
+
+          if (compileRes.exitCode !== 0) {
+            return NextResponse.json({
+              success: false,
+              output: "",
+              error: compileRes.stderr || "Java compilation failed.",
+              executionTimeMs: compileRes.executionTimeMs,
+            });
+          }
+
+          const runRes = await runSandboxedProcess(
+            "java",
+            ["-Xmx256m", "-XX:+UseSerialGC", "-cp", runDir, mainClass],
+            { cwd: runDir, env: sandboxEnv, input, timeoutMs: 7000 }
+          );
+
+          if (runRes.spawned) {
+            return NextResponse.json({
+              success: runRes.exitCode === 0 && !runRes.timedOut,
+              output: runRes.stdout,
+              error: runRes.timedOut
+                ? "Execution Timed Out (7-second safety limit reached. Check for infinite loops or missing stdin input)."
+                : runRes.stderr ||
+                  (runRes.exitCode !== 0
+                    ? `Java exited with error code ${runRes.exitCode}.`
+                    : undefined),
+              exitCode: runRes.exitCode,
+              executionTimeMs: compileRes.executionTimeMs + runRes.executionTimeMs,
+            });
+          }
+        }
+      } catch (javaErr) {
+        console.warn("Native Java execution warning, falling back to simulator:", javaErr);
+      } finally {
+        try {
+          await fs.rm(runDir, { recursive: true, force: true });
+        } catch {}
+      }
+
       const sim = await simulateCodeExecution(code, "Java", input);
       return NextResponse.json(sim);
     }

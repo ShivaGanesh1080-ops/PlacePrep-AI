@@ -53,12 +53,37 @@ export default function InteractiveCodeBlock({
       code.includes("addEventListener") ||
       code.includes("alert("));
 
-  const isText =
+  const isNonExecutableSnippet =
     normalizedLang === "text" ||
     normalizedLang === "txt" ||
     normalizedLang === "output" ||
     normalizedLang === "console" ||
-    normalizedLang === "raw";
+    normalizedLang === "raw" ||
+    normalizedLang === "bash" ||
+    normalizedLang === "sh" ||
+    normalizedLang === "shell" ||
+    normalizedLang === "zsh" ||
+    normalizedLang === "powershell" ||
+    normalizedLang === "ps1" ||
+    normalizedLang === "cmd" ||
+    normalizedLang === "bat" ||
+    normalizedLang === "json" ||
+    normalizedLang === "yaml" ||
+    normalizedLang === "yml" ||
+    normalizedLang === "toml" ||
+    normalizedLang === "markdown" ||
+    normalizedLang === "md";
+
+  const isText = isNonExecutableSnippet;
+  const isShellCommand =
+    normalizedLang === "bash" ||
+    normalizedLang === "sh" ||
+    normalizedLang === "shell" ||
+    normalizedLang === "zsh" ||
+    normalizedLang === "powershell" ||
+    normalizedLang === "ps1" ||
+    normalizedLang === "cmd" ||
+    normalizedLang === "bat";
 
   const isWebCode = isHtml || isCss || isBrowserJs;
 
@@ -136,7 +161,7 @@ export default function InteractiveCodeBlock({
         body: JSON.stringify({
           code,
           language: normalizedLang,
-          input: stdinInput,
+          input: stdinInput.replace(/\\n/g, "\n"),
         }),
       });
 
@@ -182,8 +207,12 @@ export default function InteractiveCodeBlock({
             }`}
           />
           <span className="font-mono font-bold uppercase tracking-wider text-slate-300 text-[11px]">
-            {isText
-              ? "Console Output"
+            {isShellCommand
+              ? normalizedLang
+              : isText
+              ? normalizedLang === "text" || normalizedLang === "txt" || normalizedLang === "output"
+                ? "Console Output"
+                : normalizedLang
               : isHtml
               ? "HTML / Web"
               : isCss
@@ -193,8 +222,10 @@ export default function InteractiveCodeBlock({
               : normalizedLang || "code"}
           </span>
           <span className="hidden sm:inline-block text-[10px] text-slate-400 font-medium px-2 py-0.5 rounded bg-slate-800">
-            {isText
-              ? "Expected Output"
+            {isShellCommand
+              ? "CLI Command"
+              : isText
+              ? "Read-Only Snippet"
               : isHtml
               ? "Live Web Sandbox"
               : isCss
@@ -297,7 +328,7 @@ export default function InteractiveCodeBlock({
       </div>
 
       {/* Optional Stdin Bar */}
-      {!isWebCode && showStdin && (
+      {!isWebCode && !isText && showStdin && (
         <div className="px-3 py-2 sm:px-4 bg-slate-900/60 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 text-xs">
           <span className="text-slate-400 shrink-0 font-medium text-[11px]">
             Standard Input (stdin):
@@ -306,7 +337,7 @@ export default function InteractiveCodeBlock({
             type="text"
             value={stdinInput}
             onChange={(e) => setStdinInput(e.target.value)}
-            placeholder="e.g. 7 or sample inputs separated by space"
+            placeholder="e.g. 7 or Shiva\n20 for multi-line inputs"
             className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 placeholder-slate-500 text-base sm:text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 font-mono"
           />
         </div>
