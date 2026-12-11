@@ -3,7 +3,15 @@ const bcrypt = require("bcryptjs");
 const prisma = new PrismaClient();
 async function main() {
     console.log("🌱 Starting Placement Portal Database Seeding...");
-    // Clean existing data in reverse relational order
+    const forceReset = process.argv.includes("--force") || process.env.RESET_DB === "true";
+    const existingUsers = await prisma.user.count();
+
+    if (existingUsers > 0 && !forceReset) {
+        console.log(`✅ Database already contains ${existingUsers} users. Skipping destructive seed (pass --force or RESET_DB=true to reset).`);
+        return;
+    }
+
+    // Clean existing data in reverse relational order (only when DB is empty or --force is passed)
     await prisma.chatMessage.deleteMany({});
     await prisma.chatConversation.deleteMany({});
     await prisma.companyApplication.deleteMany({});

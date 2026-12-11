@@ -1,0 +1,150 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                String                 @id @default(cuid())
+  name              String
+  email             String                 @unique
+  password          String
+  role              String                 @default("STUDENT") // STUDENT | ADMIN
+  createdAt         DateTime               @default(now())
+  updatedAt         DateTime               @updatedAt
+  profile           StudentProfile?
+  recommendations   CareerRecommendation[]
+  testAttempts      TestAttempt[]
+  mockInterviews    MockInterview[]
+  resumeAnalyses    ResumeAnalysis[]
+  applications      CompanyApplication[]
+  chatConversations ChatConversation[]
+}
+
+model StudentProfile {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cgpa        Float?
+  branch      String?
+  year        Int?
+  skills      String?
+  interests   String?
+  strengths   String?
+  resumeText  String?
+  linkedinUrl String?
+  githubUrl   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model CareerRecommendation {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  careers   String
+  analysis  String
+  createdAt DateTime @default(now())
+}
+
+model Question {
+  id          String   @id @default(cuid())
+  category    String   // QUANTITATIVE | VERBAL | LOGICAL | TECHNICAL
+  difficulty  String   @default("MEDIUM") // EASY | MEDIUM | HARD
+  text        String
+  optionA     String
+  optionB     String
+  optionC     String
+  optionD     String
+  answer      String   // A | B | C | D
+  explanation String?
+  createdAt   DateTime @default(now())
+}
+
+model TestAttempt {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category  String
+  score     Int
+  total     Int
+  timeTaken Int      // seconds
+  answers   String
+  createdAt DateTime @default(now())
+}
+
+model MockInterview {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       String   // HR | TECHNICAL | BEHAVIORAL
+  transcript String
+  feedback   String?
+  score      Int?
+  createdAt  DateTime @default(now())
+}
+
+model ResumeAnalysis {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumeText String
+  score      Int
+  feedback   String
+  createdAt  DateTime @default(now())
+}
+
+model Company {
+  id           String               @id @default(cuid())
+  name         String
+  role         String
+  package      String
+  cgpaCutoff   Float
+  description  String?
+  eligibility  String?
+  visitDate    DateTime?
+  status       String               @default("UPCOMING") // UPCOMING | ONGOING | COMPLETED
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+  applications CompanyApplication[]
+}
+
+model CompanyApplication {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  status    String   @default("INTERESTED") // INTERESTED | APPLIED | SHORTLISTED | SELECTED | REJECTED
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, companyId])
+}
+
+model ChatConversation {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String        @default("New Chat")
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  messages  ChatMessage[]
+
+  @@index([userId])
+}
+
+model ChatMessage {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String           // "user" | "assistant"
+  content        String
+  imageUrl       String?
+  createdAt      DateTime         @default(now())
+
+  @@index([conversationId])
+}

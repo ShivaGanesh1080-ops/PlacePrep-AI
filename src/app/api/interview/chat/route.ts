@@ -3,12 +3,21 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { chatWithOllama, generateAIResponse } from "@/lib/gemini";
 import { buildStudentContext } from "@/lib/student-context";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = checkRateLimit(`interview:${session.user.id}`, 30, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Interview rate limit exceeded (max 30 turns/min). Retry in ${rate.retryAfterSec}s.`
+      );
     }
 
     const { message, history, type, targetRole } = await req.json();

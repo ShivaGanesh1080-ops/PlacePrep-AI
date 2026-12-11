@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { z } from "zod";
+import { extractSseTokenFromPayload } from "@/lib/sse-tokens";
 
 function cleanEnv(val: string | undefined): string {
   if (!val) return "";
@@ -565,21 +566,18 @@ export async function* streamChatResponse(
               for (const rawLine of lines) {
                 const line = rawLine.trim();
                 if (!line.startsWith("data:")) continue;
-                const payload = line.slice(5).trim();
-                if (!payload || payload === "[DONE]") continue;
-                try {
-                  const parsed = JSON.parse(payload);
-                  const token =
-                    parsed.response ??
-                    parsed.choices?.[0]?.delta?.content ??
-                    "";
-                  if (token) {
-                    emitted = true;
-                    yield token;
-                  }
-                } catch {
-                  // Ignore partial non-JSON lines
+                const token = extractSseTokenFromPayload(line.slice(5));
+                if (token.length > 0) {
+                  emitted = true;
+                  yield token;
                 }
+              }
+            }
+            if (buffer.trim().startsWith("data:")) {
+              const trailingToken = extractSseTokenFromPayload(buffer.trim().slice(5));
+              if (trailingToken.length > 0) {
+                emitted = true;
+                yield trailingToken;
               }
             }
             if (emitted) return;

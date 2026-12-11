@@ -1,12 +1,12 @@
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma } from "./prisma";
+import { getAuthSecret } from "./env";
 import bcrypt from "bcryptjs";
 
-// Ensure NEXTAUTH_SECRET and NEXTAUTH_URL are always available even if omitted or misconfigured in host env
+const resolvedSecret = getAuthSecret();
 if (!process.env.NEXTAUTH_SECRET) {
-  process.env.NEXTAUTH_SECRET =
-    "placeprep-ai-production-super-secret-key-32chars-fallback-secure-2026";
+  process.env.NEXTAUTH_SECRET = resolvedSecret;
 }
 
 if (
@@ -107,5 +107,5 @@ export const authOptions: NextAuthOptions = {
   session: {
     strategy: "jwt",
   },
-  secret: process.env.NEXTAUTH_SECRET,
+  secret: resolvedSecret,
 };

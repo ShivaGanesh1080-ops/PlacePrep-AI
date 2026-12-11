@@ -6,6 +6,8 @@ import path from "node:path";
 import os from "node:os";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import { callCloudflareAI } from "@/lib/gemini";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
+import { buildSandboxEnv, isDesktopGuiOrPlotCode } from "@/lib/sandbox";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -117,27 +119,8 @@ ${code}`;
   }
 }
 
-// Simple in-memory sliding-window rate limiter per user (15 runs / 60s)
-const executionBuckets = new Map<string, number[]>();
-const RATE_LIMIT_MAX = 15;
-const RATE_LIMIT_WINDOW_MS = 60_000;
-
-function checkExecutionRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now();
-  const windowStart = now - RATE_LIMIT_WINDOW_MS;
-  const recent = (executionBuckets.get(userId) || []).filter((ts) => ts > windowStart);
-
-  if (recent.length >= RATE_LIMIT_MAX) {
-    const oldest = recent[0];
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
-    executionBuckets.set(userId, recent);
-    return { allowed: false, retryAfterSec };
-  }
-
-  recent.push(now);
-  executionBuckets.set(userId, recent);
-  return { allowed: true, retryAfterSec: 0 };
-}
+const CODE_RUN_LIMIT = 15;
+const CODE_RUN_WINDOW_MS = 60_000;
 
 export async function POST(req: Request) {
   try {
@@ -149,16 +132,15 @@ export async function POST(req: Request) {
       );
     }
 
-    const rate = checkExecutionRateLimit(session.user.id);
+    const rate = checkRateLimit(
+      `code:${session.user.id}`,
+      CODE_RUN_LIMIT,
+      CODE_RUN_WINDOW_MS
+    );
     if (!rate.allowed) {
-      return NextResponse.json(
-        {
-          error: `Rate limit exceeded (max ${RATE_LIMIT_MAX} code runs per minute). Please retry in ${rate.retryAfterSec}s.`,
-        },
-        {
-          status: 429,
-          headers: { "Retry-After": String(rate.retryAfterSec) },
-        }
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Rate limit exceeded (max ${CODE_RUN_LIMIT} code runs per minute). Please retry in ${rate.retryAfterSec}s.`
       );
     }
 
@@ -185,17 +167,7 @@ export async function POST(req: Request) {
     const lang = (language || "python").toLowerCase().trim();
 
     // Guard: Desktop GUI / plotting window libraries in Python require X11 / Wayland display
-    const isDesktopGuiOrPlot =
-      (lang.includes("python") || lang.includes("py")) &&
-      (code.includes("turtle") ||
-        code.includes("tkinter") ||
-        code.includes("pygame") ||
-        code.includes("plt.show") ||
-        code.includes("matplotlib") ||
-        code.includes("seaborn") ||
-        code.includes("cv2.imshow"));
-
-    if (isDesktopGuiOrPlot) {
+    if (isDesktopGuiOrPlotCode(lang, code)) {
       return NextResponse.json({
         success: false,
         output: "",
@@ -266,13 +238,14 @@ export async function POST(req: Request) {
       lang.includes("gcc");
 
     if (isCpp) {
-      // Attempt native g++ compilation first if installed on the host OS
+      // Attempt native g++ compilation first inside an isolated temporary directory with stripped env
       const ext = lang === "c" ? "c" : "cpp";
       const compiler = lang === "c" ? "gcc" : "g++";
-      const tempId = `placeprep_${Date.now()}_${Math.random().toString(36).substring(7)}`;
+      const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "placeprep_cpp_"));
+      const sandboxEnv = buildSandboxEnv(runDir);
       const isWindows = process.platform === "win32";
-      const tempSrc = path.join(os.tmpdir(), `${tempId}.${ext}`);
-      const tempOut = path.join(os.tmpdir(), isWindows ? `${tempId}.exe` : `${tempId}.out`);
+      const tempSrc = path.join(runDir, `main.${ext}`);
+      const tempOut = path.join(runDir, isWindows ? "main.exe" : "main.out");
 
       try {
         await fs.writeFile(tempSrc, code, "utf-8");
@@ -285,7 +258,11 @@ export async function POST(req: Request) {
               ? ["-O2", tempSrc, "-o", tempOut]
               : ["-O2", "-std=c++17", tempSrc, "-o", tempOut];
 
-          const compilerProc = cp.spawn(compiler, compileArgs, { windowsHide: true });
+          const compilerProc = cp.spawn(compiler, compileArgs, {
+            windowsHide: true,
+            cwd: runDir,
+            env: sandboxEnv,
+          });
           let compileErr = "";
 
           compilerProc.stderr.on("data", (d: Buffer | string) => {
@@ -314,7 +291,11 @@ export async function POST(req: Request) {
             let stderr = "";
             let isTimedOut = false;
 
-            const runProc = cp.spawn(tempOut, [], { windowsHide: true });
+            const runProc = cp.spawn(tempOut, [], {
+              windowsHide: true,
+              cwd: runDir,
+              env: sandboxEnv,
+            });
             const timer = setTimeout(() => {
               isTimedOut = true;
               runProc.kill();
@@ -336,11 +317,6 @@ export async function POST(req: Request) {
 
             runProc.on("close", async (exitCode: number | null) => {
               clearTimeout(timer);
-              try {
-                await fs.unlink(tempSrc);
-                await fs.unlink(tempOut);
-              } catch {}
-
               resolveRun(
                 NextResponse.json({
                   success: exitCode === 0 && !isTimedOut,
@@ -357,10 +333,6 @@ export async function POST(req: Request) {
 
             runProc.on("error", async (err: Error) => {
               clearTimeout(timer);
-              try {
-                await fs.unlink(tempSrc);
-                await fs.unlink(tempOut);
-              } catch {}
               resolveRun(
                 NextResponse.json({
                   success: false,
@@ -377,9 +349,6 @@ export async function POST(req: Request) {
 
         // If compilation returned syntax/type errors from g++, return the real compiler diagnostics
         if (compileResult.errOutput) {
-          try {
-            await fs.unlink(tempSrc);
-          } catch {}
           return NextResponse.json({
             success: false,
             output: "",
@@ -391,8 +360,7 @@ export async function POST(req: Request) {
         // g++ failed to launch or is missing in container -> fallback to Gemini compiler engine
       } finally {
         try {
-          await fs.unlink(tempSrc);
-          await fs.unlink(tempOut);
+          await fs.rm(runDir, { recursive: true, force: true });
         } catch {}
       }
 
@@ -429,8 +397,9 @@ export async function POST(req: Request) {
       return NextResponse.json(sim);
     }
 
-    const tempFileName = `placeprep_${Date.now()}_${Math.random().toString(36).substring(7)}.${ext}`;
-    const tempFilePath = path.join(os.tmpdir(), tempFileName);
+    const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "placeprep_exec_"));
+    const sandboxEnv = buildSandboxEnv(runDir);
+    const tempFilePath = path.join(runDir, `script.${ext}`);
 
     await fs.writeFile(tempFilePath, code, "utf-8");
     const startTime = Date.now();
@@ -440,6 +409,12 @@ export async function POST(req: Request) {
       let stderr = "";
       let isTimedOut = false;
       let isResolved = false;
+
+      const cleanupRunDir = async () => {
+        try {
+          await fs.rm(runDir, { recursive: true, force: true });
+        } catch {}
+      };
 
       const safeResolve = (res: NextResponse) => {
         if (!isResolved) {
@@ -451,6 +426,8 @@ export async function POST(req: Request) {
       const cp = getChildProcess();
       const child = cp.spawn(command, [tempFilePath], {
         windowsHide: true,
+        cwd: runDir,
+        env: sandboxEnv,
       });
 
       const timer = setTimeout(() => {
@@ -482,9 +459,7 @@ export async function POST(req: Request) {
 
       child.on("error", async (spawnErr: Error) => {
         clearTimeout(timer);
-        try {
-          await fs.unlink(tempFilePath);
-        } catch {}
+        await cleanupRunDir();
 
         console.warn(`Execution binary (${command}) failed to spawn:`, spawnErr.message);
         // Fallback to AI compiler simulation if python/node is missing from host
@@ -497,9 +472,7 @@ export async function POST(req: Request) {
         clearTimeout(timer);
         const executionTimeMs = Date.now() - startTime;
 
-        try {
-          await fs.unlink(tempFilePath);
-        } catch {}
+        await cleanupRunDir();
 
         if (isTimedOut) {
           safeResolve(

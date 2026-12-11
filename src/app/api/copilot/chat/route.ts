@@ -8,6 +8,7 @@ import {
   streamChatResponse,
 } from "@/lib/gemini";
 import { buildStudentContext } from "@/lib/student-context";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -128,6 +129,20 @@ async function getAuthenticatedDbUser() {
 
 export async function POST(req: Request) {
   try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id && !session?.user?.email) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rateKey = `copilot:${session.user.id || session.user.email}`;
+    const rate = checkRateLimit(rateKey, 25, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Too many Copilot requests (max 25/min). Retry in ${rate.retryAfterSec}s.`
+      );
+    }
+
     const { messages, conversationId, stream: wantStream } = await req.json();
 
     if (!Array.isArray(messages) || messages.length === 0) {
@@ -226,8 +241,10 @@ export async function POST(req: Request) {
           try {
             for await (const chunk of streamChatResponse(messages, effectiveSystemPrompt)) {
               if (req.signal?.aborted) break;
-              fullResponse += chunk;
-              sendEvent("delta", { text: chunk });
+              const textChunk = chunk === undefined || chunk === null ? "" : String(chunk);
+              if (textChunk.length === 0) continue;
+              fullResponse += textChunk;
+              sendEvent("delta", { text: textChunk });
             }
 
             if (!fullResponse.trim()) {

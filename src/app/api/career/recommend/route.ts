@@ -4,6 +4,7 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateStructuredJSON } from "@/lib/gemini";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -28,6 +29,14 @@ export async function GET() {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = checkRateLimit(`career:${session.user.id}`, 8, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Career recommendation rate limit reached (max 8/min). Retry in ${rate.retryAfterSec}s.`
+      );
     }
 
     const recommendations = await prisma.careerRecommendation.findMany({
@@ -62,6 +71,14 @@ export async function POST(request: NextRequest) {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = checkRateLimit(`career:${session.user.id}`, 8, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Career recommendation rate limit reached (max 8/min). Retry in ${rate.retryAfterSec}s.`
+      );
     }
 
     const body = await request.json();

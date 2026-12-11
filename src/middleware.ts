@@ -1,11 +1,19 @@
 import { withAuth } from "next-auth/middleware";
+import { getAuthSecret } from "@/lib/env";
 
 export default withAuth({
-  secret:
-    process.env.NEXTAUTH_SECRET ||
-    "placeprep-ai-production-super-secret-key-32chars-fallback-secure-2026",
+  secret: getAuthSecret(),
   pages: {
     signIn: "/login",
+  },
+  callbacks: {
+    authorized({ req, token }) {
+      if (!token) return false;
+      if (req.nextUrl.pathname.startsWith("/admin")) {
+        return token.role === "ADMIN";
+      }
+      return true;
+    },
   },
 });
 
@@ -22,4 +30,3 @@ export const config = {
     "/admin/:path*",
   ],
 };
-

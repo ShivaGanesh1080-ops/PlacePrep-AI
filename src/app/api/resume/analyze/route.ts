@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { extractDocumentText, analyzeResumeDeep } from "@/lib/resume-analyzer";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +12,14 @@ export async function GET() {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = checkRateLimit(`resume:${session.user.id}`, 8, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Resume analysis rate limit reached (max 8/min). Retry in ${rate.retryAfterSec}s.`
+      );
     }
 
     const analyses = await prisma.resumeAnalysis.findMany({
@@ -31,6 +40,14 @@ export async function POST(req: Request) {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rate = checkRateLimit(`resume:${session.user.id}`, 8, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Resume analysis rate limit reached (max 8/min). Retry in ${rate.retryAfterSec}s.`
+      );
     }
 
     const body = await req.json();

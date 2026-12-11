@@ -27,9 +27,9 @@ RUN npx prisma db push --skip-generate
 RUN node prisma/seed.js
 RUN npm run build
 
-# Stage 3: Minimal Production Runner
+# Stage 3: Minimal Production Runner (Python 3 + C/C++ g++ + Node.js native runtimes)
 FROM node:20-alpine AS runner
-RUN apk add --no-cache libc6-compat openssl python3 py3-pip && ln -sf /usr/bin/python3 /usr/bin/python
+RUN apk add --no-cache libc6-compat openssl python3 py3-pip g++ && ln -sf /usr/bin/python3 /usr/bin/python
 WORKDIR /app
 
 ENV NODE_ENV=production
@@ -46,8 +46,9 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/scripts/docker-entrypoint.mjs ./scripts/docker-entrypoint.mjs
 
-# Ensure SQLite database is accessible at root as well
+# Ensure SQLite database is accessible at root when running in SQLite mode
 RUN ln -sf /app/prisma/dev.db /app/dev.db || true
 
 # Grant write permissions on SQLite DB to nextjs user
@@ -57,4 +58,4 @@ USER nextjs
 
 EXPOSE 8080
 
-CMD ["npm", "run", "start", "--", "-p", "8080", "-H", "0.0.0.0"]
+CMD ["node", "scripts/docker-entrypoint.mjs"]

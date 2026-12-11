@@ -20,7 +20,6 @@ import {
   PanelLeftOpen,
   Menu,
   Building2,
-  Sparkles,
 } from "lucide-react";
 
 interface NavItem {
