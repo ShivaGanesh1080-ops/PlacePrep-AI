@@ -24,6 +24,7 @@ import {
   type CopilotConversation,
   type CopilotMessage,
 } from "@/components/copilot/types";
+import type { ImageAspectRatio, ImageStylePreset } from "@/lib/image-gen";
 
 function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
   const [conversations, setConversations] = useState<CopilotConversation[]>([]);
@@ -48,6 +49,8 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
   const [thinkingIdx, setThinkingIdx] = useState(0);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [imageMode, setImageMode] = useState(false);
+  const [imageStyle, setImageStyle] = useState<ImageStylePreset>("auto");
+  const [imageAspectRatio, setImageAspectRatio] = useState<ImageAspectRatio>("16:9");
   const [generatingImage, setGeneratingImage] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [expandedImage, setExpandedImage] = useState<string | null>(null);
@@ -335,7 +338,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
     };
 
     const updatedMessages = [...messages, userMsg];
-    const useImageMode = imageMode && !attachedImage;
+    const useImageMode = imageMode;
     setMessages(updatedMessages);
     setInput("");
     setAttachedImage(null);
@@ -370,6 +373,9 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
           conversationId: currentConversationId,
           stream: true,
           mode: useImageMode ? "image" : "chat",
+          imageOptions: useImageMode
+            ? { style: imageStyle, aspectRatio: imageAspectRatio }
+            : undefined,
           messages: updatedMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -812,7 +818,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
                     </span>
                     <span className="font-medium animate-pulse text-[11px] sm:text-xs">
                       {generatingImage
-                        ? "Generating AI visual via FLUX / Gemini..."
+                        ? "Enhancing prompt & generating AI visual (Nano Banana / FLUX)..."
                         : THINKING_STEPS[thinkingIdx % THINKING_STEPS.length]}
                     </span>
                   </div>
@@ -833,6 +839,10 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
           streaming={streaming}
           imageMode={imageMode}
           onToggleImageMode={() => setImageMode((prev) => !prev)}
+          imageStyle={imageStyle}
+          onImageStyleChange={setImageStyle}
+          imageAspectRatio={imageAspectRatio}
+          onImageAspectRatioChange={setImageAspectRatio}
           messageCount={messages.length}
           floatingSuggestions={floatingSuggestions}
           onDismissSuggestions={() => {

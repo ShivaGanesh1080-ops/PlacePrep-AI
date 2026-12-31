@@ -10,6 +10,15 @@ const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || "")
   .replace(/^["']|["']$/g, "")
   .trim();
 
+export type ImageStylePreset = "auto" | "photo" | "isometric" | "diagram" | "ui";
+export type ImageAspectRatio = "16:9" | "1:1" | "3:4";
+
+export interface ImageGenerationOptions {
+  style?: ImageStylePreset;
+  aspectRatio?: ImageAspectRatio;
+  referenceImage?: string;
+}
+
 function hasValidCloudflare(): boolean {
   const acc = CLOUDFLARE_ACCOUNT_ID.toLowerCase();
   const tok = CLOUDFLARE_API_TOKEN.toLowerCase();
@@ -68,6 +77,41 @@ export function detectImageGenerationIntent(rawText: string): ImageIntentResult 
   return { isImageRequest: false, cleanPrompt: trimmed };
 }
 
+export function aspectToDimensions(aspectRatio: ImageAspectRatio = "16:9"): {
+  width: number;
+  height: number;
+} {
+  switch (aspectRatio) {
+    case "1:1":
+      return { width: 1024, height: 1024 };
+    case "3:4":
+      return { width: 768, height: 1024 };
+    case "16:9":
+    default:
+      return { width: 1280, height: 720 };
+  }
+}
+
+export function applyStyleDirection(
+  prompt: string,
+  style: ImageStylePreset = "auto"
+): string {
+  const base = prompt.trim();
+  switch (style) {
+    case "photo":
+      return `${base}, shot on 35mm editorial lens, crisp natural studio lighting, rich realistic textures, shallow depth of field, clean composition, ultra-detailed`;
+    case "isometric":
+      return `${base}, clean 3D isometric blender render, soft matte clay materials, studio rim lighting, crisp geometric precision, subtle ambient occlusion`;
+    case "ui":
+      return `${base}, sleek modern SaaS product UI design mockup, warm editorial cream and espresso palette with crisp typography, glassmorphism depth, studio presentation`;
+    case "diagram":
+      return `${base}, clean modern technical system architecture diagram, flat vector-style high-contrast nodes, crisp typography, structured layout, studio presentation`;
+    case "auto":
+    default:
+      return `${base}, high-craft studio quality, crisp sharp detail, balanced lighting, clean modern composition`;
+  }
+}
+
 /**
  * Detects JPEG vs PNG/WEBP base64 payloads by leading magic signature so data URIs render cleanly.
  */
@@ -78,6 +122,12 @@ export function base64ToDataUrl(base64Payload: string, fallbackMime = "image/png
   else if (clean.startsWith("iVBOR")) mime = "image/png";
   else if (clean.startsWith("UklGR")) mime = "image/webp";
   return `data:${mime};base64,${clean}`;
+}
+
+function parseDataUrlParts(dataUrl: string): { mimeType: string; data: string } | null {
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+  if (!match) return null;
+  return { mimeType: match[1], data: match[2] };
 }
 
 /**
@@ -103,134 +153,104 @@ export interface GeneratedImageResult {
   imageUrl: string;
   provider: string;
   prompt: string;
+  enhancedPrompt: string;
 }
 
-async function generateViaCloudflareFlux(prompt: string): Promise<GeneratedImageResult | null> {
-  if (!hasValidCloudflare()) return null;
-
+/**
+ * Expands brief user prompts into vivid Nano Banana-grade art direction using our LLM tier.
+ */
+async function enhanceVisualPrompt(
+  rawPrompt: string,
+  style: ImageStylePreset
+): Promise<string> {
+  const fallback = applyStyleDirection(rawPrompt, style);
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
+    const enhancerPrompt = `Rewrite this visual request into a concise, ultra-crisp 1-sentence art-direction prompt (max 55 words) for an AI image generator.
+Style mode: ${style}.
+Request: "${rawPrompt}"
 
-    const res = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          prompt,
-          num_steps: 4,
-        }),
-        signal: controller.signal,
-      }
-    );
+Rules:
+- Describe concrete subject, lighting, camera/perspective, material detail, and color palette.
+- Avoid buzzwords like "masterpiece" or "8k". Keep text/labels minimal unless diagram/UI requested.
+- Output ONLY the rewritten prompt sentence, nothing else.`;
 
-    clearTimeout(timeout);
-    if (!res.ok) return null;
+    const enhanced = await Promise.race<string | null>([
+      generateAIResponse(
+        enhancerPrompt,
+        "You are an editorial art director writing concise image generation prompts. Output only the rewritten prompt."
+      ),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
 
-    const data = (await res.json()) as { result?: { image?: string } };
-    const b64 = data?.result?.image;
-    if (!b64 || typeof b64 !== "string") return null;
-
-    return {
-      imageUrl: base64ToDataUrl(b64, "image/jpeg"),
-      provider: "Cloudflare FLUX.1 Schnell",
-      prompt,
-    };
-  } catch (err) {
-    console.warn("Cloudflare FLUX image generation failed:", err);
-    return null;
-  }
-}
-
-async function generateViaCloudflareSDXL(prompt: string): Promise<GeneratedImageResult | null> {
-  if (!hasValidCloudflare()) return null;
-
-  const models = [
-    "@cf/bytedance/stable-diffusion-xl-lightning",
-    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-  ];
-
-  for (const model of models) {
-    try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30_000);
-
-      const res = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/${model}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({ prompt }),
-          signal: controller.signal,
-        }
-      );
-
-      clearTimeout(timeout);
-      if (!res.ok) continue;
-
-      const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
-        const json = (await res.json()) as { result?: { image?: string } };
-        if (json?.result?.image) {
-          return {
-            imageUrl: base64ToDataUrl(json.result.image, "image/png"),
-            provider: model,
-            prompt,
-          };
-        }
-      } else {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length > 500) {
-          return {
-            imageUrl: base64ToDataUrl(buf.toString("base64"), "image/png"),
-            provider: model,
-            prompt,
-          };
-        }
-      }
-    } catch (err) {
-      console.warn(`Cloudflare image model (${model}) failed:`, err);
+    if (
+      enhanced &&
+      enhanced.trim().length > 15 &&
+      !enhanced.toLowerCase().includes("unable to reach")
+    ) {
+      return enhanced.trim().replace(/^["']|["']$/g, "").slice(0, 500);
     }
+  } catch {
+    // Silent fallback to deterministic style expansion
   }
-
-  return null;
+  return fallback;
 }
 
-async function generateViaGeminiImage(prompt: string): Promise<GeneratedImageResult | null> {
+async function generateViaNanoBanana(
+  enhancedPrompt: string,
+  aspectRatio: ImageAspectRatio,
+  rawPrompt: string,
+  referenceImage?: string
+): Promise<GeneratedImageResult | null> {
   if (!hasValidGeminiKey()) return null;
 
-  const geminiImageModels = [
-    "gemini-2.5-flash-image",
-    "gemini-2.0-flash-exp-image-generation",
+  const nanoBananaModels = [
+    { id: "gemini-3.1-flash-image-preview", label: "Nano Banana 2 (Gemini 3.1 Flash Image)" },
+    { id: "gemini-2.5-flash-image", label: "Nano Banana (Gemini 2.5 Flash Image)" },
+    { id: "gemini-2.0-flash-exp-image-generation", label: "Gemini 2.0 Flash Image" },
   ];
 
-  for (const model of geminiImageModels) {
+  const refParts = referenceImage ? parseDataUrlParts(referenceImage) : null;
+  const parts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [{ text: enhancedPrompt }];
+
+  if (refParts) {
+    parts.push({ inlineData: { mimeType: refParts.mimeType, data: refParts.data } });
+  }
+
+  for (const model of nanoBananaModels) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 30_000);
+      const timeout = setTimeout(() => controller.abort(), 35_000);
 
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model.id}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseModalities: ["IMAGE", "TEXT"] },
+            contents: [{ role: "user", parts }],
+            generationConfig: {
+              responseModalities: ["TEXT", "IMAGE"],
+              imageConfig: {
+                aspectRatio,
+                imageSize: "1K",
+              },
+            },
           }),
           signal: controller.signal,
         }
       );
 
       clearTimeout(timeout);
-      if (!res.ok) continue;
+      if (!res.ok) {
+        const errSnippet = await res.text().catch(() => "");
+        console.warn(
+          `Nano Banana (${model.id}) HTTP ${res.status}:`,
+          errSnippet.slice(0, 180)
+        );
+        continue;
+      }
 
       const data = (await res.json()) as {
         candidates?: Array<{
@@ -242,68 +262,153 @@ async function generateViaGeminiImage(prompt: string): Promise<GeneratedImageRes
         }>;
       };
 
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      for (const part of parts) {
+      const respParts = data?.candidates?.[0]?.content?.parts || [];
+      for (const part of respParts) {
         if (part.inlineData?.data) {
           return {
             imageUrl: base64ToDataUrl(
               part.inlineData.data,
               part.inlineData.mimeType || "image/png"
             ),
-            provider: model,
-            prompt,
+            provider: model.label,
+            prompt: rawPrompt,
+            enhancedPrompt,
           };
         }
       }
     } catch (err) {
-      console.warn(`Gemini image model (${model}) failed:`, err);
+      console.warn(`Nano Banana (${model.id}) error:`, err);
     }
   }
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30_000);
+  // Imagen 4 / Imagen 3 fallback on Gemini API key (text-to-image only)
+  if (!refParts) {
+    for (const imagenModel of ["imagen-4.0-generate-001", "imagen-3.0-generate-002"]) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30_000);
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(GEMINI_API_KEY)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          instances: [{ prompt }],
-          parameters: { sampleCount: 1 },
-        }),
-        signal: controller.signal,
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${imagenModel}:predict?key=${encodeURIComponent(GEMINI_API_KEY)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              instances: [{ prompt: enhancedPrompt }],
+              parameters: { sampleCount: 1, aspectRatio },
+            }),
+            signal: controller.signal,
+          }
+        );
+
+        clearTimeout(timeout);
+        if (!res.ok) continue;
+
+        const data = (await res.json()) as {
+          predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>;
+        };
+        const pred = data?.predictions?.[0];
+        if (pred?.bytesBase64Encoded) {
+          return {
+            imageUrl: base64ToDataUrl(
+              pred.bytesBase64Encoded,
+              pred.mimeType || "image/png"
+            ),
+            provider: imagenModel === "imagen-4.0-generate-001" ? "Imagen 4" : "Imagen 3",
+            prompt: rawPrompt,
+            enhancedPrompt,
+          };
+        }
+      } catch (err) {
+        console.warn(`Gemini ${imagenModel} error:`, err);
       }
-    );
-
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-
-    const data = (await res.json()) as {
-      predictions?: Array<{ bytesBase64Encoded?: string; mimeType?: string }>;
-    };
-    const pred = data?.predictions?.[0];
-    if (pred?.bytesBase64Encoded) {
-      return {
-        imageUrl: base64ToDataUrl(pred.bytesBase64Encoded, pred.mimeType || "image/png"),
-        provider: "Imagen 3",
-        prompt,
-      };
     }
-  } catch (err) {
-    console.warn("Gemini Imagen 3 fallback failed:", err);
   }
 
   return null;
 }
 
-async function generateViaPollinationsFlux(prompt: string): Promise<GeneratedImageResult | null> {
+async function generateViaCloudflareFlux(
+  enhancedPrompt: string,
+  aspectRatio: ImageAspectRatio,
+  rawPrompt: string
+): Promise<GeneratedImageResult | null> {
+  if (!hasValidCloudflare()) return null;
+  const dims = aspectToDimensions(aspectRatio);
+
+  const fluxModels = [
+    { id: "@cf/black-forest-labs/flux-2-klein-9b", label: "Cloudflare FLUX.2" },
+    { id: "@cf/black-forest-labs/flux-1-schnell", label: "Cloudflare FLUX.1 Schnell" },
+  ];
+
+  for (const model of fluxModels) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 30_000);
+
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/${model.id}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${CLOUDFLARE_API_TOKEN}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            prompt: enhancedPrompt,
+            width: dims.width,
+            height: dims.height,
+            num_steps: 4,
+          }),
+          signal: controller.signal,
+        }
+      );
+
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const data = (await res.json()) as { result?: { image?: string } };
+        const b64 = data?.result?.image;
+        if (b64 && typeof b64 === "string") {
+          return {
+            imageUrl: base64ToDataUrl(b64, "image/jpeg"),
+            provider: model.label,
+            prompt: rawPrompt,
+            enhancedPrompt,
+          };
+        }
+      } else {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 500) {
+          return {
+            imageUrl: base64ToDataUrl(buf.toString("base64"), "image/jpeg"),
+            provider: model.label,
+            prompt: rawPrompt,
+            enhancedPrompt,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn(`Cloudflare image (${model.id}) failed:`, err);
+    }
+  }
+
+  return null;
+}
+
+async function generateViaPollinationsHD(
+  enhancedPrompt: string,
+  aspectRatio: ImageAspectRatio,
+  rawPrompt: string
+): Promise<GeneratedImageResult | null> {
   try {
+    const dims = aspectToDimensions(aspectRatio);
     const seed = Math.floor(Math.random() * 1_000_000);
-    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=768&height=512&nologo=true&model=flux&seed=${seed}`;
+    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedPrompt)}?width=${dims.width}&height=${dims.height}&nologo=true&model=flux&seed=${seed}`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25_000);
+    const timeout = setTimeout(() => controller.abort(), 30_000);
 
     const res = await fetch(url, { signal: controller.signal });
     clearTimeout(timeout);
@@ -318,26 +423,37 @@ async function generateViaPollinationsFlux(prompt: string): Promise<GeneratedIma
 
     return {
       imageUrl: base64ToDataUrl(buf.toString("base64"), contentType.split(";")[0]),
-      provider: "FLUX AI Studio",
-      prompt,
+      provider: "FLUX Studio HD",
+      prompt: rawPrompt,
+      enhancedPrompt,
     };
   } catch (err) {
-    console.warn("Pollinations FLUX image generation failed:", err);
+    console.warn("Pollinations HD generation failed:", err);
     return null;
   }
 }
 
-async function generateViaSvgDiagramFallback(prompt: string): Promise<GeneratedImageResult | null> {
+async function generateViaSvgDiagramFallback(
+  rawPrompt: string,
+  aspectRatio: ImageAspectRatio
+): Promise<GeneratedImageResult | null> {
   try {
-    const svgPrompt = `Create a clean, modern, high-contrast vector illustration or technical diagram SVG for: "${prompt}".
+    const viewBox =
+      aspectRatio === "1:1"
+        ? "0 0 800 800"
+        : aspectRatio === "3:4"
+        ? "0 0 600 800"
+        : "0 0 960 540";
+
+    const svgPrompt = `Create a crisp, publication-grade technical diagram or vector illustration SVG for: "${rawPrompt}".
 Requirements:
-- Return ONLY a single complete <svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">...</svg> with no markdown fences.
-- Use clean dark/indigo/cream modern styling, crisp rounded boxes/shapes, gradients, clear labels, and arrows where helpful.
-- Keep text readable (font-family="system-ui, sans-serif") and stay strictly inside 800x500.`;
+- Return ONLY a single complete <svg viewBox="${viewBox}" xmlns="http://www.w3.org/2000/svg">...</svg> with zero markdown fences.
+- Use a dark slate/indigo/emerald modern architectural palette with subtle card shadows (<defs><linearGradient>), clear arrows, rounded containers, and legible sans-serif labels (font-family="system-ui, sans-serif").
+- Keep all elements comfortably padded inside ${viewBox} with clean spacing and zero overlapping text.`;
 
     const raw = await generateAIResponse(
       svgPrompt,
-      "You are a senior SVG technical illustrator. Output ONLY valid raw <svg>...</svg> markup with zero scripts."
+      "You are a Staff Systems Architect creating clean SVG technical diagrams. Output ONLY valid raw <svg>...</svg> markup with zero scripts."
     );
     const safeSvg = sanitizeSvgMarkup(raw);
     if (!safeSvg) return null;
@@ -346,35 +462,54 @@ Requirements:
     return {
       imageUrl: `data:image/svg+xml;base64,${b64}`,
       provider: "Vector SVG Studio",
-      prompt,
+      prompt: rawPrompt,
+      enhancedPrompt: rawPrompt,
     };
   } catch (err) {
-    console.warn("SVG fallback diagram generation failed:", err);
+    console.warn("SVG diagram generation failed:", err);
     return null;
   }
 }
 
 /**
- * Generates an image across Cloudflare Workers AI (FLUX.1 Schnell -> SDXL),
- * Google Gemini Image / Imagen, free FLUX Studio (Pollinations), and sanitized SVG fallback.
+ * Generates an enhanced visual image using Nano Banana (Gemini Image), Cloudflare FLUX,
+ * HD FLUX Studio, or crisp legible Vector SVG diagrams for architecture/flowchart prompts.
  */
 export async function generateCopilotImage(
-  rawPrompt: string
+  rawPrompt: string,
+  options: ImageGenerationOptions = {}
 ): Promise<GeneratedImageResult | null> {
   const prompt = rawPrompt.trim().slice(0, 800);
   if (!prompt) return null;
 
-  const cfFlux = await generateViaCloudflareFlux(prompt);
+  const style: ImageStylePreset = options.style ?? "auto";
+  const aspectRatio: ImageAspectRatio = options.aspectRatio ?? "16:9";
+
+  const enhancedPrompt = await enhanceVisualPrompt(prompt, style);
+
+  // 1. Always try Google Nano Banana / Gemini Image first (supports text-to-image + image-to-image edit)
+  const nanoBanana = await generateViaNanoBanana(
+    enhancedPrompt,
+    aspectRatio,
+    prompt,
+    options.referenceImage
+  );
+  if (nanoBanana) return nanoBanana;
+
+  // For explicit technical diagrams, crisp Vector SVG guarantees readable text when Nano Banana is unavailable
+  if (style === "diagram") {
+    const svgDiagram = await generateViaSvgDiagramFallback(prompt, aspectRatio);
+    if (svgDiagram) return svgDiagram;
+  }
+
+  // 2. Try Cloudflare Workers AI FLUX.2 / FLUX.1 Schnell (0-watermark when Workers AI token is active)
+  const cfFlux = await generateViaCloudflareFlux(enhancedPrompt, aspectRatio, prompt);
   if (cfFlux) return cfFlux;
 
-  const cfSdxl = await generateViaCloudflareSDXL(prompt);
-  if (cfSdxl) return cfSdxl;
+  // 3. Free HD FLUX fallback with enhanced art direction
+  const hdFlux = await generateViaPollinationsHD(enhancedPrompt, aspectRatio, prompt);
+  if (hdFlux) return hdFlux;
 
-  const geminiImg = await generateViaGeminiImage(prompt);
-  if (geminiImg) return geminiImg;
-
-  const pollinationsImg = await generateViaPollinationsFlux(prompt);
-  if (pollinationsImg) return pollinationsImg;
-
-  return generateViaSvgDiagramFallback(prompt);
+  // 4. Final Vector SVG fallback
+  return generateViaSvgDiagramFallback(prompt, aspectRatio);
 }

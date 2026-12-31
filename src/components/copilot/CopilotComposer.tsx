@@ -2,6 +2,17 @@
 
 import React from "react";
 import { ArrowRight, ImagePlus, Paperclip, Send, Sparkles, Square, X } from "lucide-react";
+import type { ImageAspectRatio, ImageStylePreset } from "@/lib/image-gen";
+
+const STYLE_OPTIONS: Array<{ value: ImageStylePreset; label: string }> = [
+  { value: "auto", label: "Auto" },
+  { value: "photo", label: "Studio Photo" },
+  { value: "isometric", label: "3D Render" },
+  { value: "diagram", label: "Diagram" },
+  { value: "ui", label: "UI Mockup" },
+];
+
+const RATIO_OPTIONS: ImageAspectRatio[] = ["16:9", "1:1", "3:4"];
 
 interface CopilotComposerProps {
   input: string;
@@ -12,6 +23,10 @@ interface CopilotComposerProps {
   streaming: boolean;
   imageMode: boolean;
   onToggleImageMode: () => void;
+  imageStyle: ImageStylePreset;
+  onImageStyleChange: (style: ImageStylePreset) => void;
+  imageAspectRatio: ImageAspectRatio;
+  onImageAspectRatioChange: (ratio: ImageAspectRatio) => void;
   messageCount: number;
   floatingSuggestions: string[];
   onDismissSuggestions: () => void;
@@ -32,6 +47,10 @@ export default function CopilotComposer({
   streaming,
   imageMode,
   onToggleImageMode,
+  imageStyle,
+  onImageStyleChange,
+  imageAspectRatio,
+  onImageAspectRatioChange,
   messageCount,
   floatingSuggestions,
   onDismissSuggestions,
@@ -112,6 +131,49 @@ export default function CopilotComposer({
       )}
 
       <div className="px-2.5 py-2 sm:px-4 sm:py-3 border-t border-slate-200/80 bg-white shrink-0">
+        {imageMode && (
+          <div className="mb-2 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar pb-0.5">
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-violet-600 mr-1">
+                Style
+              </span>
+              {STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onImageStyleChange(opt.value)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium transition-colors cursor-pointer shrink-0 ${
+                    imageStyle === opt.value
+                      ? "bg-violet-600 text-white shadow-2xs"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mr-1">
+                Ratio
+              </span>
+              {RATIO_OPTIONS.map((ratio) => (
+                <button
+                  key={ratio}
+                  type="button"
+                  onClick={() => onImageAspectRatioChange(ratio)}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono transition-colors cursor-pointer shrink-0 ${
+                    imageAspectRatio === ratio
+                      ? "bg-slate-800 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {ratio}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();

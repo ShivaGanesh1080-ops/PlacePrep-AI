@@ -12,6 +12,8 @@ import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 import {
   detectImageGenerationIntent,
   generateCopilotImage,
+  type ImageAspectRatio,
+  type ImageStylePreset,
 } from "@/lib/image-gen";
 
 export const dynamic = "force-dynamic";
@@ -148,7 +150,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { messages, conversationId, stream: wantStream, mode } = await req.json();
+    const { messages, conversationId, stream: wantStream, mode, imageOptions } = await req.json();
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "Messages array required" }, { status: 400 });
@@ -242,10 +244,16 @@ export async function POST(req: Request) {
       }
 
       const imagePrompt = imageIntent.cleanPrompt || userContent.trim();
-      const generated = await generateCopilotImage(imagePrompt);
+      const style = (imageOptions?.style || "auto") as ImageStylePreset;
+      const aspectRatio = (imageOptions?.aspectRatio || "16:9") as ImageAspectRatio;
+      const generated = await generateCopilotImage(imagePrompt, {
+        style,
+        aspectRatio,
+        referenceImage: typeof userImage === "string" ? userImage : undefined,
+      });
       const replyText = generated
-        ? `Generated image for **"${generated.prompt}"** *(${generated.provider})*.\n\n<<<SUGGESTIONS>>>\n- Generate a cleaner minimalist variation\n- Explain the concept illustrated in this image\n- Ask a placement interview question on this topic\n<<<END_SUGGESTIONS>>>`
-        : "I couldn't generate an image right now because none of the configured image models (Cloudflare Workers AI FLUX.1 Schnell / SDXL or Gemini Image) returned an image. Verify that your `CLOUDFLARE_API_TOKEN` has Workers AI permissions or your `GEMINI_API_KEY` supports image generation.";
+        ? `Generated visual for **"${generated.prompt}"** *(${generated.provider} · ${style.toUpperCase()} · ${aspectRatio})*.\n\n<<<SUGGESTIONS>>>\n- Generate an architectural diagram version of this\n- Refine lighting and clean minimalist composition\n- Explain the core engineering concept shown here\n<<<END_SUGGESTIONS>>>`
+        : "I couldn't generate an image right now because none of the configured image models returned output. Verify that your `CLOUDFLARE_API_TOKEN` has Workers AI permissions or your `GEMINI_API_KEY` supports image generation.";
 
       await persistAssistantReply(replyText, generated?.imageUrl);
 

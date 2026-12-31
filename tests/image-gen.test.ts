@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { base64ToDataUrl, detectImageGenerationIntent, sanitizeSvgMarkup } from "@/lib/image-gen";
+import {
+  applyStyleDirection,
+  aspectToDimensions,
+  base64ToDataUrl,
+  detectImageGenerationIntent,
+  sanitizeSvgMarkup,
+} from "@/lib/image-gen";
 
 describe("copilot image generation helpers", () => {
   it("detects explicit image generation requests accurately", () => {
@@ -54,5 +60,14 @@ describe("copilot image generation helpers", () => {
     expect(clean).not.toContain("<script");
     expect(clean).not.toContain("onload=");
     expect(clean).toContain('xmlns="http://www.w3.org/2000/svg"');
+  });
+
+  it("maps aspect ratios and style presets accurately", () => {
+    expect(aspectToDimensions("16:9")).toEqual({ width: 1280, height: 720 });
+    expect(aspectToDimensions("1:1")).toEqual({ width: 1024, height: 1024 });
+    expect(aspectToDimensions("3:4")).toEqual({ width: 768, height: 1024 });
+
+    expect(applyStyleDirection("developer desk", "isometric")).toContain("3D isometric");
+    expect(applyStyleDirection("microservices flow", "diagram")).toContain("architecture diagram");
   });
 });
