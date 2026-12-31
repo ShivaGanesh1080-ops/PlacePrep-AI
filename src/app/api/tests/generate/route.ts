@@ -4,20 +4,23 @@ import { z } from "zod";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { generateStructuredJSON } from "@/lib/gemini";
+import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-const GeneratedQuestionsSchema = z.array(
-  z.object({
-    text: z.string().min(8),
-    optionA: z.string().min(1),
-    optionB: z.string().min(1),
-    optionC: z.string().min(1),
-    optionD: z.string().min(1),
-    answer: z.enum(["A", "B", "C", "D"]),
-    explanation: z.string().optional(),
-  })
-).min(1);
+const GeneratedQuestionsSchema = z
+  .array(
+    z.object({
+      text: z.string().min(8),
+      optionA: z.string().min(1),
+      optionB: z.string().min(1),
+      optionC: z.string().min(1),
+      optionD: z.string().min(1),
+      answer: z.enum(["A", "B", "C", "D"]),
+      explanation: z.string().optional(),
+    })
+  )
+  .min(1);
 
 export async function POST(req: Request) {
   try {
@@ -26,17 +29,29 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
+    const rate = checkRateLimit(`test-gen:${session.user.id}`, 8, 60_000);
+    if (!rate.allowed) {
+      return rateLimitErrorResponse(
+        rate.retryAfterSec,
+        `Custom test synthesis limit reached (max 8/min). Retry in ${rate.retryAfterSec}s.`
+      );
+    }
+
     const { topic, difficulty, count } = await req.json();
 
-    if (!topic || topic.trim().length === 0) {
+    if (!topic || typeof topic !== "string" || topic.trim().length === 0) {
       return NextResponse.json({ error: "Topic is required" }, { status: 400 });
     }
 
-    const questionCount = Math.min(Math.max(Number(count) || 5, 3), 10);
-    const selectedDifficulty = String(difficulty || "MEDIUM").toUpperCase();
+    const cleanTopic = topic.trim().slice(0, 120);
+    const questionCount = Math.min(Math.max(Number(count) || 5, 3), 15);
+    const rawDiff = String(difficulty || "MEDIUM").toUpperCase();
+    const selectedDifficulty = ["EASY", "MEDIUM", "HARD"].includes(rawDiff)
+      ? rawDiff
+      : "MEDIUM";
 
     const prompt = `Craft exactly ${questionCount} realistic campus placement multiple-choice questions on:
-Topic: "${topic}"
+Topic: "${cleanTopic}"
 Difficulty Level: "${selectedDifficulty}"
 
 Return ONLY a valid raw JSON array matching this exact schema:
@@ -54,7 +69,7 @@ Return ONLY a valid raw JSON array matching this exact schema:
 Rules:
 - Exactly 4 plausible, distinct options (optionA..optionD).
 - "answer" must be strictly one uppercase letter: "A", "B", "C", or "D".
-- Ensure technical accuracy (no ambiguous or trivially fake distractors).`;
+- Ensure technical and mathematical accuracy (no ambiguous or trivially fake distractors).`;
 
     const structured = await generateStructuredJSON(
       prompt,
@@ -66,18 +81,42 @@ Rules:
 
     if (parsedQuestions.length === 0) {
       return NextResponse.json(
-        { error: "AI question generation failed. Please retry or check your AI provider keys." },
+        {
+          error:
+            "AI question generation failed. Please retry or check your AI provider keys.",
+        },
         { status: 502 }
       );
     }
 
-    const lowerTopic = topic.toLowerCase();
+    const lowerTopic = cleanTopic.toLowerCase();
     let cat = "TECHNICAL";
-    if (lowerTopic.includes("math") || lowerTopic.includes("percentage") || lowerTopic.includes("ratio") || lowerTopic.includes("number") || lowerTopic.includes("probab")) {
+    if (
+      lowerTopic.includes("math") ||
+      lowerTopic.includes("percentage") ||
+      lowerTopic.includes("ratio") ||
+      lowerTopic.includes("number") ||
+      lowerTopic.includes("probab") ||
+      lowerTopic.includes("permut") ||
+      lowerTopic.includes("profit") ||
+      lowerTopic.includes("speed")
+    ) {
       cat = "QUANTITATIVE";
-    } else if (lowerTopic.includes("english") || lowerTopic.includes("grammar") || lowerTopic.includes("verbal") || lowerTopic.includes("synonym")) {
+    } else if (
+      lowerTopic.includes("english") ||
+      lowerTopic.includes("grammar") ||
+      lowerTopic.includes("verbal") ||
+      lowerTopic.includes("synonym") ||
+      lowerTopic.includes("reading")
+    ) {
       cat = "VERBAL";
-    } else if (lowerTopic.includes("puzzle") || lowerTopic.includes("logic") || lowerTopic.includes("reasoning") || lowerTopic.includes("syllog")) {
+    } else if (
+      lowerTopic.includes("puzzle") ||
+      lowerTopic.includes("logic") ||
+      lowerTopic.includes("reasoning") ||
+      lowerTopic.includes("syllog") ||
+      lowerTopic.includes("blood relation")
+    ) {
       cat = "LOGICAL";
     }
 
@@ -93,7 +132,7 @@ Rules:
           optionC: q.optionC,
           optionD: q.optionD,
           answer: q.answer,
-          explanation: q.explanation || `Core principles of ${topic}`,
+          explanation: q.explanation || `Core principles of ${cleanTopic}`,
         },
       });
       createdQuestions.push(created);
@@ -102,8 +141,9 @@ Rules:
     return NextResponse.json({
       success: true,
       category: cat,
-      topic,
+      topic: cleanTopic,
       count: createdQuestions.length,
+      questionIds: createdQuestions.map((q) => q.id),
       questions: createdQuestions.map((q) => ({
         id: q.id,
         text: q.text,

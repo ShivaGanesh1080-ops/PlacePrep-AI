@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useSyncExternalStore } from "react";
-import { useSession } from "next-auth/react";
+import Link from "next/link";
 import FormattedMarkdown from "@/components/FormattedMarkdown";
 import {
   MessageSquare,
@@ -20,6 +20,10 @@ import {
   MicOff,
   Volume2,
   VolumeX,
+  Lightbulb,
+  Bot,
+  ArrowRight,
+  FileText,
 } from "lucide-react";
 
 interface SpeechRecognitionEventLike {
@@ -56,6 +60,7 @@ interface InterviewFeedback {
   strengths: string[];
   improvements: string[];
   nextPracticeTopic?: string;
+  transcript?: ChatMessage[];
 }
 
 interface PreviousInterview {
@@ -63,6 +68,7 @@ interface PreviousInterview {
   type: string;
   score: number | null;
   feedback: string | null;
+  transcript?: string | null;
   createdAt: string;
 }
 
@@ -75,7 +81,6 @@ const INTERVIEW_TYPES = [
     color: "from-emerald-500 to-teal-500",
     bg: "bg-emerald-50",
     border: "border-emerald-200",
-    text: "text-emerald-700",
   },
   {
     type: "Technical",
@@ -85,7 +90,6 @@ const INTERVIEW_TYPES = [
     color: "from-indigo-500 to-blue-500",
     bg: "bg-indigo-50",
     border: "border-indigo-200",
-    text: "text-indigo-700",
   },
   {
     type: "Behavioral",
@@ -95,20 +99,43 @@ const INTERVIEW_TYPES = [
     color: "from-purple-500 to-pink-500",
     bg: "bg-purple-50",
     border: "border-purple-200",
-    text: "text-purple-700",
   },
 ];
 
+const BAR_LEVELS = [
+  { id: "CAMPUS", label: "Campus Fresher", desc: "Core CS + baseline clarity" },
+  { id: "PRODUCT", label: "Product / FAANG", desc: "Edge cases & scalability bar" },
+  { id: "STARTUP", label: "Startup Fast-Track", desc: "Pragmatic system ownership" },
+] as const;
+
+const ROLE_PRESETS = [
+  "Backend SDE-1",
+  "Full-Stack Engineer",
+  "DSA & Core CS",
+  "Amazon Leadership",
+  "AI / ML Engineer",
+];
+
+function formatDuration(seconds: number): string {
+  const m = Math.floor(seconds / 60).toString().padStart(2, "0");
+  const s = (seconds % 60).toString().padStart(2, "0");
+  return `${m}:${s}`;
+}
+
 export default function InterviewPage() {
-  const { data: session } = useSession();
   const [selectedType, setSelectedType] = useState<string | null>(null);
+  const [barLevel, setBarLevel] = useState<"CAMPUS" | "PRODUCT" | "STARTUP">("CAMPUS");
   const [targetRole, setTargetRole] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [hintLoading, setHintLoading] = useState(false);
   const [starting, setStarting] = useState(false);
   const [ending, setEnding] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [sessionSeconds, setSessionSeconds] = useState(0);
   const [feedback, setFeedback] = useState<InterviewFeedback | null>(null);
+  const [showTranscript, setShowTranscript] = useState(false);
   const [previousInterviews, setPreviousInterviews] = useState<PreviousInterview[]>([]);
   const [loadingPrevious, setLoadingPrevious] = useState(true);
   const [isListening, setIsListening] = useState(false);
@@ -136,6 +163,14 @@ export default function InterviewPage() {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!selectedType || starting || feedback) return;
+    const timer = setInterval(() => {
+      setSessionSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [selectedType, starting, feedback]);
 
   function speakPrompt(text: string) {
     if (!voiceEnabled || typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -216,25 +251,32 @@ export default function InterviewPage() {
     setSelectedType(type);
     setMessages([]);
     setFeedback(null);
+    setShowTranscript(false);
+    setErrorBanner(null);
+    setSessionSeconds(0);
     setStarting(true);
 
     try {
       const res = await fetch("/api/interview/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, targetRole: targetRole.trim() || undefined }),
+        body: JSON.stringify({
+          type,
+          barLevel,
+          targetRole: targetRole.trim() || undefined,
+        }),
       });
       if (res.ok) {
         const data = await res.json();
         setMessages([{ role: "ai", content: data.message }]);
         speakPrompt(data.message);
       } else {
-        alert("Failed to start interview. Please try again.");
+        setErrorBanner("Failed to start interview. Please try again.");
         setSelectedType(null);
       }
     } catch (err) {
       console.error("Error starting interview:", err);
-      alert("Something went wrong. Please try again.");
+      setErrorBanner("Network error while starting interview.");
       setSelectedType(null);
     } finally {
       setStarting(false);
@@ -246,6 +288,7 @@ export default function InterviewPage() {
 
     const userMessage = input.trim();
     setInput("");
+    setErrorBanner(null);
     const newMessages: ChatMessage[] = [...messages, { role: "user", content: userMessage }];
     setMessages(newMessages);
     setSending(true);
@@ -263,27 +306,68 @@ export default function InterviewPage() {
           message: userMessage,
           history,
           type: selectedType,
+          barLevel,
           targetRole: targetRole.trim() || undefined,
         }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.message) {
         setMessages([...newMessages, { role: "ai", content: data.message }]);
         speakPrompt(data.message);
       } else {
-        alert("Failed to get response. Please try again.");
+        setErrorBanner(data?.error || "Failed to get interviewer response. Please retry.");
       }
     } catch (err) {
       console.error("Error sending message:", err);
+      setErrorBanner("Network error sending your answer. Please retry.");
     } finally {
       setSending(false);
+    }
+  }
+
+  async function requestHint() {
+    if (sending || hintLoading || !selectedType || messages.length === 0) return;
+    setHintLoading(true);
+    setErrorBanner(null);
+
+    try {
+      const history = messages.map((m) => ({
+        role: m.role === "ai" ? "assistant" : "user",
+        content: m.content,
+      }));
+
+      const res = await fetch("/api/interview/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: "",
+          history,
+          type: selectedType,
+          barLevel,
+          targetRole: targetRole.trim() || undefined,
+          needHint: true,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.message) {
+        setMessages((prev) => [...prev, { role: "ai", content: data.message }]);
+      } else {
+        setErrorBanner(data?.error || "Could not load hint right now.");
+      }
+    } catch (err) {
+      console.error("Hint error:", err);
+      setErrorBanner("Network error loading hint.");
+    } finally {
+      setHintLoading(false);
     }
   }
 
   async function endInterview() {
     if (!selectedType || messages.length === 0) return;
     setEnding(true);
+    setErrorBanner(null);
 
     try {
       const transcript = messages.map((m) => ({
@@ -303,13 +387,15 @@ export default function InterviewPage() {
 
       if (res.ok) {
         const data = await res.json();
-        setFeedback(data);
+        setFeedback({ ...data, transcript: messages });
+        setShowTranscript(false);
         fetchPreviousInterviews();
       } else {
-        alert("Failed to generate feedback. Please try again.");
+        setErrorBanner("Failed to generate interview evaluation. Please retry.");
       }
     } catch (err) {
       console.error("Error ending interview:", err);
+      setErrorBanner("Network error finalizing interview.");
     } finally {
       setEnding(false);
     }
@@ -319,6 +405,9 @@ export default function InterviewPage() {
     setSelectedType(null);
     setMessages([]);
     setFeedback(null);
+    setShowTranscript(false);
+    setErrorBanner(null);
+    setSessionSeconds(0);
     setInput("");
   }
 
@@ -334,6 +423,9 @@ export default function InterviewPage() {
     return "stroke-red-500";
   }
 
+  const candidateTurns = messages.filter((m) => m.role === "user").length;
+  const currentRound = Math.min(5, candidateTurns + 1);
+
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">
       {/* Header */}
@@ -343,20 +435,27 @@ export default function InterviewPage() {
             STAR Mock Interview
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Simulate technical and behavioral recruitment rounds evaluated across Situation, Task, Action, and Result.
+            Calibrated recruitment simulations with live hints, voice dictation, and STAR rubric evaluation.
           </p>
         </div>
       </div>
+
+      {errorBanner && !selectedType && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorBanner}</span>
+        </div>
+      )}
 
       {/* Feedback Modal */}
       {feedback && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="bg-white rounded-2xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-6">
             <div className="flex items-center justify-between">
-              <h3 className="text-xl font-bold text-slate-900">Interview Feedback</h3>
+              <h3 className="text-xl font-bold text-slate-900">Interview Evaluation</h3>
               <button
                 onClick={resetInterview}
-                className="p-2 rounded-lg hover:bg-slate-100 transition"
+                className="p-2 rounded-lg hover:bg-slate-100 transition cursor-pointer"
               >
                 <X className="w-5 h-5 text-slate-500" />
               </button>
@@ -396,7 +495,7 @@ export default function InterviewPage() {
 
             {/* Feedback Text */}
             <div className="bg-slate-50 rounded-xl p-4">
-              <p className="text-slate-700 leading-relaxed">{feedback.feedback}</p>
+              <p className="text-slate-700 leading-relaxed text-sm">{feedback.feedback}</p>
             </div>
 
             {/* STAR Rubric Breakdown */}
@@ -430,22 +529,34 @@ export default function InterviewPage() {
             )}
 
             {feedback.nextPracticeTopic && (
-              <div className="px-4 py-2.5 rounded-xl bg-indigo-50 border border-indigo-200/80 text-xs text-indigo-800 flex items-center justify-between gap-2">
-                <span className="font-semibold">Recommended Next Drill:</span>
-                <span>{feedback.nextPracticeTopic}</span>
+              <div className="px-4 py-3 rounded-xl bg-indigo-50 border border-indigo-200/80 text-xs text-indigo-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="font-bold block">Recommended Next Drill:</span>
+                  <span className="text-indigo-700">{feedback.nextPracticeTopic}</span>
+                </div>
+                <Link
+                  href={`/copilot?q=${encodeURIComponent(
+                    `Help me drill this topic from my mock interview: ${feedback.nextPracticeTopic}. Give me key concepts, trade-offs, and a sample interview answer.`
+                  )}`}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition shrink-0 self-start sm:self-center"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>Practice in Prep AI</span>
+                  <ArrowRight className="w-3 h-3" />
+                </Link>
               </div>
             )}
 
             {/* Strengths */}
             <div>
-              <h4 className="font-semibold text-slate-900 mb-2 flex items-center gap-2">
+              <h4 className="font-semibold text-slate-900 mb-2 flex items-center gap-2 text-sm">
                 <TrendingUp className="w-4 h-4 text-emerald-600" />
                 Strengths
               </h4>
               <ul className="space-y-2">
                 {(feedback.strengths || []).map((s, idx) => (
                   <li key={idx} className="flex items-start gap-2 text-sm text-slate-700">
-                    <Award className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
+                    <Award className="w-4 h-4 text-emerald-500 mt-0.5 shrink-0" />
                     <span>{s}</span>
                   </li>
                 ))}
@@ -454,23 +565,58 @@ export default function InterviewPage() {
 
             {/* Improvements */}
             <div>
-              <h4 className="font-semibold text-slate-900 mb-2 flex items-center gap-2">
+              <h4 className="font-semibold text-slate-900 mb-2 flex items-center gap-2 text-sm">
                 <AlertCircle className="w-4 h-4 text-amber-600" />
                 Areas for Improvement
               </h4>
               <ul className="space-y-2">
                 {(feedback.improvements || []).map((imp, idx) => (
                   <li key={idx} className="flex items-start gap-2 text-sm text-slate-700">
-                    <ChevronRight className="w-4 h-4 text-amber-500 mt-0.5 flex-shrink-0" />
+                    <ChevronRight className="w-4 h-4 text-amber-500 mt-0.5 shrink-0" />
                     <span>{imp}</span>
                   </li>
                 ))}
               </ul>
             </div>
 
+            {/* Transcript Review Toggle */}
+            {feedback.transcript && feedback.transcript.length > 0 && (
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowTranscript((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>
+                    {showTranscript
+                      ? "Hide Saved Transcript"
+                      : `View Saved Transcript (${feedback.transcript.length} turns)`}
+                  </span>
+                </button>
+
+                {showTranscript && (
+                  <div className="mt-3 max-h-56 overflow-y-auto space-y-2 rounded-xl bg-slate-50 border border-slate-200 p-3">
+                    {feedback.transcript.map((turn, tIdx) => (
+                      <div key={tIdx} className="text-xs">
+                        <span
+                          className={`font-bold uppercase tracking-wider mr-1.5 ${
+                            turn.role === "ai" ? "text-indigo-600" : "text-slate-800"
+                          }`}
+                        >
+                          {turn.role === "ai" ? "Interviewer:" : "You:"}
+                        </span>
+                        <span className="text-slate-700 whitespace-pre-wrap">{turn.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               onClick={resetInterview}
-              className="w-full py-3 bg-indigo-600 text-white font-semibold rounded-xl hover:bg-indigo-700 transition"
+              className="w-full py-3 bg-indigo-600 text-white font-semibold rounded-xl hover:bg-indigo-700 transition cursor-pointer"
             >
               Start New Interview
             </button>
@@ -478,43 +624,86 @@ export default function InterviewPage() {
         </div>
       )}
 
-      {/* Type Selector & Optional Target Role */}
+      {/* Setup: Bar Level, Role Focus, and Interview Types */}
       {!selectedType && (
         <div className="space-y-4">
-          <div className="bg-white rounded-xl border border-slate-200/90 px-4 py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
-            <label
-              htmlFor="interview-target-role"
-              className="text-xs font-semibold text-slate-700 shrink-0"
-            >
-              Target Role / Focus (optional):
-            </label>
-            <input
-              id="interview-target-role"
-              type="text"
-              value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value)}
-              placeholder="e.g. Backend SDE-1, Full Stack Engineer, or leave blank for auto-profile"
-              className="flex-1 text-xs sm:text-sm px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {INTERVIEW_TYPES.map((it) => (
-            <button
-              key={it.type}
-              onClick={() => startInterview(it.type)}
-              className={`p-6 rounded-2xl border-2 ${it.border} ${it.bg} hover:shadow-lg transition text-left group`}
-            >
-              <div
-                className={`w-12 h-12 rounded-xl bg-gradient-to-br ${it.color} flex items-center justify-center mb-4`}
-              >
-                <it.icon className="w-6 h-6 text-white" />
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-4 space-y-3 shadow-2xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700">
+                1. Difficulty Calibration:
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {BAR_LEVELS.map((lvl) => (
+                  <button
+                    key={lvl.id}
+                    type="button"
+                    onClick={() => setBarLevel(lvl.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                      barLevel === lvl.id
+                        ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                    }`}
+                    title={lvl.desc}
+                  >
+                    {lvl.label}
+                  </button>
+                ))}
               </div>
-              <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-700 transition">
-                {it.label}
-              </h3>
-              <p className="text-sm text-slate-600 mt-1">{it.description}</p>
-            </button>
-          ))}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 pt-2 border-t border-slate-100">
+              <label
+                htmlFor="interview-target-role"
+                className="text-xs font-semibold text-slate-700 shrink-0"
+              >
+                2. Target Role / Focus:
+              </label>
+              <input
+                id="interview-target-role"
+                type="text"
+                value={targetRole}
+                onChange={(e) => setTargetRole(e.target.value)}
+                placeholder="e.g. Backend SDE-1, Full Stack Engineer, or leave blank for auto-profile"
+                className="flex-1 text-xs sm:text-sm px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {ROLE_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setTargetRole(preset)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition cursor-pointer ${
+                    targetRole === preset
+                      ? "bg-indigo-100 text-indigo-800 border border-indigo-300"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {INTERVIEW_TYPES.map((it) => (
+              <button
+                key={it.type}
+                onClick={() => startInterview(it.type)}
+                className={`p-6 rounded-2xl border-2 ${it.border} ${it.bg} hover:shadow-lg transition text-left group cursor-pointer`}
+              >
+                <div
+                  className={`w-12 h-12 rounded-xl bg-gradient-to-br ${it.color} flex items-center justify-center mb-4`}
+                >
+                  <it.icon className="w-6 h-6 text-white" />
+                </div>
+                <h3 className="text-lg font-bold text-slate-900 group-hover:text-indigo-700 transition">
+                  {it.label}
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">{it.description}</p>
+              </button>
+            ))}
           </div>
         </div>
       )}
@@ -531,17 +720,46 @@ export default function InterviewPage() {
       {selectedType && !starting && !feedback && (
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex flex-col h-[calc(100dvh-13rem)] min-h-[420px] max-h-[680px]">
           {/* Chat Header */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-gradient-to-br from-indigo-500 to-blue-500 flex items-center justify-center">
-                <MessageSquare className="w-5 h-5 text-white" />
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-6 py-3 sm:py-4 border-b border-slate-200">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-gradient-to-br from-indigo-500 to-blue-500 flex items-center justify-center shrink-0">
+                <MessageSquare className="w-4 h-4 sm:w-5 sm:h-5 text-white" />
               </div>
-              <div>
-                <p className="font-semibold text-slate-900">{selectedType} Interviewer</p>
-                <p className="text-xs text-slate-500">AI-powered mock interview</p>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="font-semibold text-sm sm:text-base text-slate-900 truncate">
+                    {selectedType} Interviewer
+                  </p>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    Round {currentRound}/5
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-100 text-slate-600">
+                    {formatDuration(sessionSeconds)}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {BAR_LEVELS.find((b) => b.id === barLevel)?.label}
+                  {targetRole ? ` · ${targetRole}` : ""}
+                </p>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={requestHint}
+                disabled={sending || hintLoading || messages.length === 0}
+                className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 text-xs font-medium hover:bg-amber-100 disabled:opacity-50 transition flex items-center gap-1 cursor-pointer"
+                title="Ask interviewer for a quick structural hint"
+              >
+                {hintLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Lightbulb className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">Hint</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -551,25 +769,32 @@ export default function InterviewPage() {
                     window.speechSynthesis.cancel();
                   }
                 }}
-                className={`px-3 py-2 rounded-xl border text-xs font-medium transition flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-xs font-medium transition flex items-center gap-1.5 cursor-pointer ${
                   voiceEnabled
                     ? "bg-indigo-50 text-indigo-700 border-indigo-200"
                     : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
                 }`}
                 title="Toggle AI interviewer voice read-aloud"
               >
-                {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                <span className="hidden sm:inline">{voiceEnabled ? "Voice On" : "Voice Off"}</span>
+                {voiceEnabled ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">
+                  {voiceEnabled ? "Voice On" : "Voice Off"}
+                </span>
               </button>
+
               <button
                 onClick={endInterview}
                 disabled={ending || messages.length < 2}
-                className="px-4 py-2 bg-red-50 text-red-600 font-medium rounded-xl hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-2"
+                className="px-3 sm:px-4 py-1.5 sm:py-2 bg-red-50 text-red-600 text-xs sm:text-sm font-medium rounded-xl hover:bg-red-100 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-1.5 cursor-pointer"
               >
                 {ending ? (
                   <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Generating feedback...
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Scoring...</span>
                   </>
                 ) : (
                   "End Interview"
@@ -577,6 +802,19 @@ export default function InterviewPage() {
               </button>
             </div>
           </div>
+
+          {errorBanner && (
+            <div className="mx-4 mt-3 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between gap-2">
+              <span>{errorBanner}</span>
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                className="text-rose-500 hover:text-rose-800"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {/* Messages */}
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3.5 sm:px-6 py-4 space-y-4">
@@ -621,14 +859,14 @@ export default function InterviewPage() {
           </div>
 
           {/* Input */}
-          <div className="px-6 py-4 border-t border-slate-200">
-            <div className="flex items-end gap-3">
+          <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-t border-slate-200">
+            <div className="flex items-end gap-2 sm:gap-3">
               {speechSupported && (
                 <button
                   type="button"
                   onClick={toggleMicrophone}
                   disabled={sending}
-                  className={`p-3 rounded-xl border transition shrink-0 ${
+                  className={`p-3 rounded-xl border transition shrink-0 cursor-pointer ${
                     isListening
                       ? "bg-rose-600 text-white border-rose-600 animate-pulse"
                       : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900"
@@ -670,7 +908,7 @@ export default function InterviewPage() {
                   sendMessage();
                 }}
                 disabled={sending || !input.trim()}
-                className="p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition shrink-0"
+                className="p-3 bg-indigo-600 text-white rounded-xl hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed transition shrink-0 cursor-pointer"
                 title="Send answer (Enter)"
               >
                 <Send className="w-5 h-5" />
@@ -706,10 +944,33 @@ export default function InterviewPage() {
                 key={interview.id}
                 onClick={() => {
                   if (!interview.feedback) return;
+                  let parsedTranscript: ChatMessage[] = [];
+                  try {
+                    if (interview.transcript) {
+                      const rawT = JSON.parse(interview.transcript);
+                      if (Array.isArray(rawT)) {
+                        parsedTranscript = rawT.map(
+                          (item: { role?: string; content?: string }) => ({
+                            role:
+                              item.role === "interviewer" ||
+                              item.role === "ai" ||
+                              item.role === "assistant"
+                                ? "ai"
+                                : "user",
+                            content: String(item.content || ""),
+                          })
+                        );
+                      }
+                    }
+                  } catch {
+                    parsedTranscript = [];
+                  }
+
                   let parsed: InterviewFeedback;
                   try {
                     const data =
-                      typeof interview.feedback === "string" && interview.feedback.startsWith("{")
+                      typeof interview.feedback === "string" &&
+                      interview.feedback.startsWith("{")
                         ? JSON.parse(interview.feedback)
                         : null;
                     if (data && typeof data === "object") {
@@ -719,11 +980,15 @@ export default function InterviewPage() {
                         feedback: data.feedback || String(interview.feedback),
                         strengths: Array.isArray(data.strengths)
                           ? data.strengths
-                          : ["Strong core technical foundation", "Structured problem-solving breakdown"],
+                          : [
+                              "Strong core technical foundation",
+                              "Structured problem-solving breakdown",
+                            ],
                         improvements: Array.isArray(data.improvements)
                           ? data.improvements
                           : ["Elaborate on real-world system bottlenecks and scale"],
                         nextPracticeTopic: data.nextPracticeTopic,
+                        transcript: parsedTranscript,
                       };
                     } else {
                       parsed = {
@@ -733,7 +998,10 @@ export default function InterviewPage() {
                           "Strong problem formulation and communication",
                           "Solid architectural grasp of algorithms and systems",
                         ],
-                        improvements: ["Include quantified project metrics and edge case handling"],
+                        improvements: [
+                          "Include quantified project metrics and edge case handling",
+                        ],
+                        transcript: parsedTranscript,
                       };
                     }
                   } catch {
@@ -742,12 +1010,14 @@ export default function InterviewPage() {
                       feedback: String(interview.feedback),
                       strengths: ["Clear communication", "Structured algorithmic thinking"],
                       improvements: ["Elaborate on production scale and system tradeoffs"],
+                      transcript: parsedTranscript,
                     };
                   }
+                  setShowTranscript(false);
                   setFeedback(parsed);
                 }}
                 className="p-4 rounded-xl border border-slate-200/80 hover:border-indigo-300 hover:bg-slate-50/70 transition cursor-pointer flex items-center justify-between group"
-                title="Click to view full feedback evaluation"
+                title="Click to view full feedback evaluation & transcript"
               >
                 <div>
                   <div className="flex items-center gap-2">

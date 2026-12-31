@@ -12,7 +12,6 @@ import {
   Award,
   BarChart3,
   Target,
-  Sparkles,
   Zap,
   Loader2,
   CheckCircle2,
@@ -20,7 +19,8 @@ import {
   Bot,
   X,
   Layers,
-  ShieldCheck,
+  AlertCircle,
+  Clock,
 } from "lucide-react";
 
 interface CategoryInfo {
@@ -29,7 +29,6 @@ interface CategoryInfo {
   description: string;
   icon: React.ReactNode;
   color: string;
-  bgColor: string;
   borderColor: string;
   iconBg: string;
 }
@@ -64,6 +63,15 @@ interface OverallStats {
   missedQuestions?: MissedQuestion[];
 }
 
+const PRESET_TOPICS = [
+  "Dynamic Programming",
+  "OS Deadlocks & Paging",
+  "DBMS Indexing & SQL",
+  "Probability & Permutations",
+  "CN Subnets & TCP",
+  "Critical Reasoning",
+];
+
 const categories: CategoryInfo[] = [
   {
     slug: "QUANTITATIVE",
@@ -71,7 +79,6 @@ const categories: CategoryInfo[] = [
     description: "Number series, percentages, algebra, arithmetic, and word problems",
     icon: <Calculator className="w-5 h-5 text-indigo-600" />,
     color: "text-slate-900",
-    bgColor: "bg-white",
     borderColor: "border-slate-200/80 hover:border-slate-300",
     iconBg: "bg-slate-100",
   },
@@ -81,7 +88,6 @@ const categories: CategoryInfo[] = [
     description: "Reading comprehension, grammar, vocabulary, and sentence correction",
     icon: <BookOpen className="w-5 h-5 text-indigo-600" />,
     color: "text-slate-900",
-    bgColor: "bg-white",
     borderColor: "border-slate-200/80 hover:border-slate-300",
     iconBg: "bg-slate-100",
   },
@@ -91,7 +97,6 @@ const categories: CategoryInfo[] = [
     description: "Patterns, deduction, blood relations, syllogisms, and sequencing",
     icon: <Puzzle className="w-5 h-5 text-indigo-600" />,
     color: "text-slate-900",
-    bgColor: "bg-white",
     borderColor: "border-slate-200/80 hover:border-slate-300",
     iconBg: "bg-slate-100",
   },
@@ -101,7 +106,6 @@ const categories: CategoryInfo[] = [
     description: "Data structures, algorithms, operating systems, DBMS, and computer networks",
     icon: <Code className="w-5 h-5 text-indigo-600" />,
     color: "text-slate-900",
-    bgColor: "bg-white",
     borderColor: "border-slate-200/80 hover:border-slate-300",
     iconBg: "bg-slate-100",
   },
@@ -110,11 +114,12 @@ const categories: CategoryInfo[] = [
 export default function TestsPage() {
   const router = useRouter();
   const [stats, setStats] = useState<OverallStats | null>(null);
-  const [loading, setLoading] = useState(true);
 
-  // Difficulty selection modal state
+  // Difficulty & exam-mode modal state
   const [selectedCategory, setSelectedCategory] = useState<CategoryInfo | null>(null);
   const [selectedDifficulty, setSelectedDifficulty] = useState<string>("MEDIUM");
+  const [selectedCount, setSelectedCount] = useState<number>(10);
+  const [timedMode, setTimedMode] = useState<boolean>(true);
 
   // AI Test Generator state
   const [showGenerator, setShowGenerator] = useState(false);
@@ -122,10 +127,12 @@ export default function TestsPage() {
   const [difficulty, setDifficulty] = useState("MEDIUM");
   const [count, setCount] = useState(5);
   const [generating, setGenerating] = useState(false);
+  const [generatorError, setGeneratorError] = useState<string | null>(null);
   const [generatedInfo, setGeneratedInfo] = useState<{
     category: string;
     count: number;
     topic: string;
+    questionIds: string[];
   } | null>(null);
 
   useEffect(() => {
@@ -138,8 +145,6 @@ export default function TestsPage() {
         }
       } catch (err) {
         console.error("Failed to load test stats:", err);
-      } finally {
-        setLoading(false);
       }
     }
     fetchStats();
@@ -151,6 +156,8 @@ export default function TestsPage() {
 
     setGenerating(true);
     setGeneratedInfo(null);
+    setGeneratorError(null);
+
     try {
       const res = await fetch("/api/tests/generate", {
         method: "POST",
@@ -158,16 +165,22 @@ export default function TestsPage() {
         body: JSON.stringify({ topic, difficulty, count }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setGeneratedInfo({
           category: data.category,
           count: data.count,
           topic: data.topic,
+          questionIds: Array.isArray(data.questionIds) ? data.questionIds : [],
         });
+      } else {
+        setGeneratorError(
+          data?.error || "Could not synthesize questions right now. Please try again."
+        );
       }
     } catch (err) {
       console.error("Failed to generate test:", err);
+      setGeneratorError("Network error while synthesizing questions.");
     } finally {
       setGenerating(false);
     }
@@ -178,15 +191,17 @@ export default function TestsPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/80">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Aptitude Assessments</h1>
+          <h1 className="text-xl font-semibold text-slate-900 tracking-tight">
+            Aptitude Assessments
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Timed placement rounds across 4 core domains, score calibration, and custom topic synthesis.
+            Timed placement rounds across 4 core domains, exam flagging, score calibration, and custom topic synthesis.
           </p>
         </div>
 
         <button
           onClick={() => setShowGenerator(!showGenerator)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs transition-colors shadow-2xs self-start"
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs transition-colors shadow-2xs self-start cursor-pointer"
         >
           <Bot className="w-3.5 h-3.5" />
           <span>{showGenerator ? "Hide Synthesizer" : "Synthesize Custom Test"}</span>
@@ -195,20 +210,41 @@ export default function TestsPage() {
 
       {/* AI Test Generator Banner / Form */}
       {showGenerator && (
-        <div className="bg-slate-900 text-white rounded-xl p-5 shadow-sm border border-slate-800">
-          <div className="flex items-center gap-2 mb-2">
-            <span className="px-2 py-0.5 rounded text-[10px] font-mono text-indigo-400 bg-indigo-950/70 border border-indigo-800">
-              On-Demand Generator
-            </span>
+        <div className="bg-slate-900 text-white rounded-xl p-5 shadow-sm border border-slate-800 space-y-4">
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <span className="px-2 py-0.5 rounded text-[10px] font-mono text-indigo-400 bg-indigo-950/70 border border-indigo-800">
+                On-Demand Generator
+              </span>
+            </div>
+            <h2 className="text-base font-semibold text-slate-100">
+              Topic-Specific MCQ Synthesizer
+            </h2>
+            <p className="text-slate-400 text-xs mt-1 max-w-2xl leading-relaxed">
+              Generate fresh, verified placement MCQs tailored to any weak topic and launch that exact question set immediately.
+            </p>
           </div>
 
-          <h2 className="text-base font-semibold text-slate-100">Topic-Specific MCQ Synthesizer</h2>
-          <p className="text-slate-400 text-xs mt-1 max-w-2xl leading-relaxed">
-            Practice targeted topics like <em>Dynamic Programming</em>, <em>OS Memory Paging</em>, or <em>Probability</em>. Generates verified questions with rationales.
-          </p>
+          {/* Preset Topic Chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {PRESET_TOPICS.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setTopic(preset)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition cursor-pointer ${
+                  topic === preset
+                    ? "bg-indigo-600 text-white"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
 
-          <form onSubmit={handleGenerateTest} className="mt-4 grid grid-cols-1 sm:grid-cols-12 gap-3">
-            <div className="sm:col-span-6">
+          <form onSubmit={handleGenerateTest} className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-5">
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 Topic or Concept
               </label>
@@ -222,7 +258,7 @@ export default function TestsPage() {
               />
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-slate-300 mb-1">
                 Difficulty
               </label>
@@ -237,6 +273,21 @@ export default function TestsPage() {
               </select>
             </div>
 
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-300 mb-1">
+                Questions
+              </label>
+              <select
+                value={count}
+                onChange={(e) => setCount(Number(e.target.value))}
+                className="w-full text-xs px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium"
+              >
+                <option value={5}>5 MCQs</option>
+                <option value={10}>10 MCQs</option>
+                <option value={15}>15 MCQs</option>
+              </select>
+            </div>
+
             <div className="sm:col-span-3 flex items-end">
               <button
                 type="submit"
@@ -245,37 +296,52 @@ export default function TestsPage() {
               >
                 {generating ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> <span>Synthesizing...</span>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Synthesizing...</span>
                   </>
                 ) : (
                   <>
-                    <Zap className="w-3.5 h-3.5" /> <span>Generate {count} MCQs</span>
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Generate {count} MCQs</span>
                   </>
                 )}
               </button>
             </div>
           </form>
 
-          {/* Success card if test generated */}
+          {generatorError && (
+            <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-500/40 text-xs text-rose-200 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{generatorError}</span>
+            </div>
+          )}
+
           {generatedInfo && (
-            <div className="mt-5 p-4 rounded-2xl bg-emerald-950/80 border border-emerald-500/40 flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="p-4 rounded-2xl bg-emerald-950/80 border border-emerald-500/40 flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex items-center gap-3">
                 <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0" />
                 <div>
                   <h4 className="text-sm font-bold text-emerald-100">
-                    Generated {generatedInfo.count} New MCQs for &quot;{generatedInfo.topic}&quot;!
+                    Ready: {generatedInfo.count} New MCQs on &quot;{generatedInfo.topic}&quot;
                   </h4>
                   <p className="text-xs text-emerald-300">
-                    Added to your {generatedInfo.category} question pool with full answer keys and concept rationales.
+                    Saved under {generatedInfo.category} with rationales and timed exam support.
                   </p>
                 </div>
               </div>
 
               <Link
-                href={`/tests/${generatedInfo.category.toLowerCase()}`}
+                href={`/tests/${generatedInfo.category.toLowerCase()}?${new URLSearchParams({
+                  ...(generatedInfo.questionIds.length > 0
+                    ? { ids: generatedInfo.questionIds.join(",") }
+                    : {}),
+                  topic: generatedInfo.topic,
+                  difficulty,
+                  timed: "1",
+                }).toString()}`}
                 className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-bold text-xs hover:bg-emerald-400 shadow-md transition flex items-center gap-2 shrink-0"
               >
-                Take This Test Now <ArrowRight className="w-4 h-4" />
+                Start Custom Test <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
           )}
@@ -294,15 +360,15 @@ export default function TestsPage() {
               onClick={() => {
                 setSelectedCategory(cat);
                 setSelectedDifficulty("MEDIUM");
+                setSelectedCount(10);
+                setTimedMode(true);
               }}
               className={`block w-full text-left p-6 rounded-2xl border bg-white ${cat.borderColor} shadow-sm hover:shadow-md transition-all group cursor-pointer`}
             >
               <div className="flex items-start justify-between">
-                <div className={`p-3 rounded-xl ${cat.iconBg} ${cat.color}`}>
-                  {cat.icon}
-                </div>
+                <div className={`p-3 rounded-xl ${cat.iconBg} ${cat.color}`}>{cat.icon}</div>
                 <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-50 text-[11px] font-semibold text-slate-600 border border-slate-200 group-hover:bg-indigo-50 group-hover:text-indigo-600 group-hover:border-indigo-200 transition">
-                  <span>Select Level</span>
+                  <span>Configure Test</span>
                   <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
                 </div>
               </div>
@@ -333,10 +399,10 @@ export default function TestsPage() {
         })}
       </div>
 
-      {/* Difficulty Level Selection Modal */}
+      {/* Difficulty & Mode Selection Modal */}
       {selectedCategory && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in duration-200">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-8 space-y-5 sm:space-y-6 border border-slate-200 relative">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-8 space-y-5 border border-slate-200 relative">
             <button
               onClick={() => setSelectedCategory(null)}
               className="absolute top-5 right-5 p-2 rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition"
@@ -348,51 +414,45 @@ export default function TestsPage() {
             <div>
               <div className="flex items-center gap-2 mb-2">
                 <span className="px-3 py-1 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  Step 1: Choose Practice Benchmark
+                  Configure Placement Round
                 </span>
               </div>
-              <h2 className="text-2xl font-bold text-slate-900 flex items-center gap-2">
-                {selectedCategory.name}
-              </h2>
+              <h2 className="text-2xl font-bold text-slate-900">{selectedCategory.name}</h2>
               <p className="text-xs text-slate-500 mt-1">
-                Select the question difficulty calibrated to your target recruitment round:
+                Pick difficulty benchmark, question count, and timed exam mode:
               </p>
             </div>
 
             {/* Level Cards */}
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               {[
                 {
                   id: "EASY",
                   title: "Easy Level (Foundational)",
                   desc: "Core speed-math, formula recall, and basic patterns.",
-                  target: "TCS, Infosys, Wipro, Cognizant, Accenture (Mass Recruiters)",
-                  badge: "bg-emerald-50 text-emerald-700 border-emerald-200",
+                  target: "TCS, Infosys, Wipro, Cognizant, Accenture",
                   dot: "bg-emerald-500",
                 },
                 {
                   id: "MEDIUM",
                   title: "Medium Level (Standard Placement)",
                   desc: "Multi-step logic, intermediate algebra, algorithm tracing.",
-                  target: "Amazon, Oracle, Flipkart, Swiggy, FinTech Roles",
-                  badge: "bg-amber-50 text-amber-700 border-amber-200",
+                  target: "Amazon, Oracle, Flipkart, FinTech Roles",
                   dot: "bg-amber-500",
                   recommended: true,
                 },
                 {
                   id: "HARD",
                   title: "Hard Level (Advanced / Tier-1)",
-                  desc: "Tricky edge cases, complex puzzles, advanced data structures.",
-                  target: "Google, Microsoft, Tower Research, 15+ LPA Benchmark",
-                  badge: "bg-red-50 text-red-700 border-red-200",
+                  desc: "Tricky edge cases, complex puzzles, advanced CS concepts.",
+                  target: "Google, Microsoft, 15+ LPA Benchmark",
                   dot: "bg-red-500",
                 },
                 {
                   id: "ALL",
                   title: "All Levels (Mixed Placement Paper)",
-                  desc: "Balanced mock simulation covering Easy (30%), Medium (50%), and Hard (20%).",
-                  target: "Comprehensive Mock Exam Simulation",
-                  badge: "bg-indigo-50 text-indigo-700 border-indigo-200",
+                  desc: "Balanced mix across Easy, Medium, and Hard.",
+                  target: "Full-spectrum Mock Exam Simulation",
                   dot: "bg-indigo-500",
                 },
               ].map((lvl) => {
@@ -401,7 +461,7 @@ export default function TestsPage() {
                   <div
                     key={lvl.id}
                     onClick={() => setSelectedDifficulty(lvl.id)}
-                    className={`p-4 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-4 ${
+                    className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-start gap-3.5 ${
                       isSelected
                         ? "border-indigo-600 bg-indigo-50/40 shadow-sm"
                         : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/50"
@@ -420,7 +480,7 @@ export default function TestsPage() {
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap mb-1">
+                      <div className="flex items-center gap-2 flex-wrap mb-0.5">
                         <span className="font-bold text-sm text-slate-900">{lvl.title}</span>
                         {lvl.recommended && (
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-600 text-white">
@@ -429,9 +489,11 @@ export default function TestsPage() {
                         )}
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">{lvl.desc}</p>
-                      <div className="mt-2 text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
+                      <div className="mt-1.5 text-[11px] font-medium text-slate-500 flex items-center gap-1.5">
                         <span className={`w-1.5 h-1.5 rounded-full ${lvl.dot}`} />
-                        <span>Target: <strong className="text-slate-700">{lvl.target}</strong></span>
+                        <span>
+                          Target: <strong className="text-slate-700">{lvl.target}</strong>
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -439,29 +501,80 @@ export default function TestsPage() {
               })}
             </div>
 
+            {/* Length + Timer Controls */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
+              <div>
+                <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                  Question Count
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {[5, 10, 15].map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() => setSelectedCount(cnt)}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                        selectedCount === cnt
+                          ? "bg-indigo-600 text-white"
+                          : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {cnt} Qs
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-[11px] font-semibold text-slate-700 mb-1.5">
+                  Timer Mode
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setTimedMode((prev) => !prev)}
+                  className={`w-full px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    timedMode
+                      ? "bg-amber-50 border-amber-300 text-amber-800"
+                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>
+                    {timedMode
+                      ? `Timed Exam (${selectedCount}m countdown)`
+                      : "Practice Mode (Stopwatch)"}
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* Modal Actions */}
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">
               <span className="text-xs text-slate-500 font-medium">
-                ⏱️ 10 Questions • Timed Round
+                {selectedCount} Questions • Shortcuts A-D &amp; Review Flagging
               </span>
 
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => setSelectedCategory(null)}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 transition"
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 transition cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={() => {
                     const slug = selectedCategory.slug.toLowerCase();
-                    const diff = selectedDifficulty;
+                    const query = new URLSearchParams({
+                      difficulty: selectedDifficulty,
+                      count: String(selectedCount),
+                      timed: timedMode ? "1" : "0",
+                    }).toString();
                     setSelectedCategory(null);
-                    router.push(`/tests/${slug}?difficulty=${diff}`);
+                    router.push(`/tests/${slug}?${query}`);
                   }}
-                  className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md shadow-indigo-100 transition flex items-center gap-2"
+                  className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-md shadow-indigo-100 transition flex items-center gap-2 cursor-pointer"
                 >
-                  Start Practice Test <ArrowRight className="w-4 h-4" />
+                  Start Test <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -551,13 +664,13 @@ export default function TestsPage() {
         ) : (
           <div className="mt-6 pt-6 border-t border-slate-100 text-center py-4">
             <p className="text-xs text-slate-400">
-              No test attempts recorded yet. Select any category above or use the AI Generator to take your first test!
+              No test attempts recorded yet. Select any category above or use the Synthesizer to take your first test!
             </p>
           </div>
         )}
       </div>
 
-      {/* Mistake Notebook (Spaced Review Loop -> Prep AI Copilot) */}
+      {/* Mistake Notebook */}
       {stats?.missedQuestions && stats.missedQuestions.length > 0 && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -583,15 +696,13 @@ export default function TestsPage() {
                   key={mq.id}
                   className="p-4 rounded-xl border border-slate-200/80 bg-slate-50/60 space-y-2.5"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        {mq.category}
-                      </span>
-                      <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
-                        {mq.text}
-                      </p>
-                    </div>
+                  <div className="space-y-1">
+                    <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      {mq.category}
+                    </span>
+                    <p className="text-xs sm:text-sm font-semibold text-slate-900 leading-snug">
+                      {mq.text}
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">

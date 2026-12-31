@@ -20,7 +20,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { message, history, type, targetRole } = await req.json();
+    const { message, history, type, targetRole, barLevel, needHint } = await req.json();
     const studentContext = await buildStudentContext(session.user.id);
 
     const rawHistory: Array<{ role: string; content: string }> = Array.isArray(history)
@@ -29,13 +29,31 @@ export async function POST(req: Request) {
 
     const normalizedHistory: Array<{ role: "user" | "assistant"; content: string }> =
       rawHistory.map((m) => ({
-        role: m.role === "assistant" || m.role === "ai" || m.role === "interviewer"
-          ? ("assistant" as const)
-          : ("user" as const),
+        role:
+          m.role === "assistant" || m.role === "ai" || m.role === "interviewer"
+            ? ("assistant" as const)
+            : ("user" as const),
         content: String(m.content || ""),
       }));
 
-    // Ensure the latest user message isn't duplicated if history already ends with it
+    if (needHint) {
+      const hintPrompt = `You are a Staff Engineer mentoring a candidate during a ${type || "Technical"} mock interview${targetRole ? ` for "${targetRole}"` : ""}.
+The candidate asked for a quick hint on the interviewer's last question without wanting the full answer spoiled.
+Give 2 short bullet points: (1) the key framework/concept to anchor on (e.g., STAR Structure or Hash Map/Two-Pointer/Trade-off), and (2) one guiding sub-question they should answer first. Keep it under 60 words.`;
+
+      const hintText =
+        (await chatWithOllama(normalizedHistory.slice(-4), hintPrompt)) ||
+        (await generateAIResponse(
+          normalizedHistory.slice(-2).map((m) => `${m.role}: ${m.content}`).join("\n"),
+          hintPrompt
+        ));
+
+      return NextResponse.json({
+        message: `**Interviewer Hint:**\n${hintText.trim()}`,
+        isHint: true,
+      });
+    }
+
     const trimmedMsg = String(message || "").trim();
     const lastInHistory = normalizedHistory[normalizedHistory.length - 1];
     const chatMessages =
@@ -56,13 +74,15 @@ export async function POST(req: Request) {
         "Core technical/behavioral depth: probe edge cases, time/space trade-offs, failure modes, or concrete STAR actions.";
     } else if (roundNumber >= 5) {
       stageGuidance =
-        "Senior follow-up & scalability: challenge assumptions, concurrency/scale limits, or quantified outcomes, and wrap toward final deep dive.";
+        "Final deep-dive & scalability wrap-up: challenge assumptions, concurrency/scale limits, or quantified outcomes, and invite the candidate to click 'End Interview' after answering if they feel ready.";
     }
 
+    const barLine = barLevel ? `Evaluation Bar: ${String(barLevel).toUpperCase()}` : "";
     const roleLine = targetRole ? `Target Role: ${String(targetRole).trim()}` : "";
 
-    const systemPrompt = `You are a Staff Engineer conducting a realistic ${type || "Technical"} campus placement interview (currently Round ${roundNumber}).
+    const systemPrompt = `You are a Staff Engineer conducting a realistic ${type || "Technical"} campus placement interview (currently Round ${roundNumber} of 5).
 ${roleLine}
+${barLine}
 Stage Objective: ${stageGuidance}
 
 Instructions:
@@ -86,6 +106,9 @@ Instructions:
     });
   } catch (error) {
     console.error("Error continuing interview chat:", error);
-    return NextResponse.json({ error: "Failed to process interview response" }, { status: 500 });
+    return NextResponse.json(
+      { error: "Failed to process interview response" },
+      { status: 500 }
+    );
   }
 }

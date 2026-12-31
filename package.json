@@ -14,7 +14,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "lint:ci": "eslint \"src/components/**\" \"src/app/(dashboard)/copilot/**\" \"src/app/(dashboard)/layout.tsx\" src/lib/env.ts src/lib/rate-limit.ts src/lib/sandbox.ts src/lib/sse-tokens.ts src/lib/image-gen.ts src/lib/auth.ts src/lib/auth-registration.ts src/lib/test-scoring.ts src/lib/gemini.ts src/lib/prisma.ts src/lib/student-context.ts src/lib/utils.ts src/middleware.ts \"src/app/api/**\" \"tests/**\" --quiet",
+    "lint:ci": "eslint \"src/components/**\" \"src/app/(dashboard)/copilot/**\" \"src/app/(dashboard)/tests/**\" \"src/app/(dashboard)/interview/**\" \"src/app/(dashboard)/layout.tsx\" src/lib/env.ts src/lib/rate-limit.ts src/lib/sandbox.ts src/lib/sse-tokens.ts src/lib/image-gen.ts src/lib/test-utils.ts src/lib/auth.ts src/lib/auth-registration.ts src/lib/test-scoring.ts src/lib/gemini.ts src/lib/prisma.ts src/lib/student-context.ts src/lib/utils.ts src/middleware.ts \"src/app/api/**\" \"tests/**\" --quiet",
     "test": "vitest run",
     "eval:guardrails": "node scripts/eval-guardrails.mjs",
     "db:switch:postgres": "node scripts/switch-db.mjs postgres",

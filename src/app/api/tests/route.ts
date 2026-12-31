@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { parseQuestionIdsParam, shuffleArray } from "@/lib/test-utils";
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +16,47 @@ export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const category = searchParams.get("category");
     const difficulty = searchParams.get("difficulty");
+    const idsParam = parseQuestionIdsParam(searchParams.get("ids"));
+    const requestedCount = Math.min(
+      Math.max(Number(searchParams.get("count")) || 10, 3),
+      20
+    );
+
+    const safeMap = (q: {
+      id: string;
+      text: string;
+      optionA: string;
+      optionB: string;
+      optionC: string;
+      optionD: string;
+      category: string;
+      difficulty: string;
+    }) => ({
+      id: q.id,
+      text: q.text,
+      optionA: q.optionA,
+      optionB: q.optionB,
+      optionC: q.optionC,
+      optionD: q.optionD,
+      category: q.category,
+      difficulty: q.difficulty,
+    });
+
+    // If launching a newly synthesized custom test by exact question IDs, preserve that set
+    if (idsParam.length > 0) {
+      const exactQuestions = await prisma.question.findMany({
+        where: { id: { in: idsParam } },
+      });
+      const ordered = idsParam
+        .map((id) => exactQuestions.find((q) => q.id === id))
+        .filter((q): q is NonNullable<typeof q> => Boolean(q));
+
+      return NextResponse.json({
+        questions: ordered.map(safeMap),
+        total: ordered.length,
+        category: category ? category.toUpperCase() : "CUSTOM",
+      });
+    }
 
     const whereClause: Record<string, string> = {};
     if (category) {
@@ -26,24 +68,13 @@ export async function GET(req: Request) {
 
     const questions = await prisma.question.findMany({
       where: whereClause,
-      take: 30,
+      take: 60,
     });
 
-    // Shuffle questions and omit correct answer & explanation so student cannot cheat
-    const shuffled = questions.sort(() => 0.5 - Math.random()).slice(0, 10);
-    const safeQuestions = shuffled.map((q) => ({
-      id: q.id,
-      text: q.text,
-      optionA: q.optionA,
-      optionB: q.optionB,
-      optionC: q.optionC,
-      optionD: q.optionD,
-      category: q.category,
-      difficulty: q.difficulty,
-    }));
+    const selected = shuffleArray(questions).slice(0, requestedCount);
 
     return NextResponse.json({
-      questions: safeQuestions,
+      questions: selected.map(safeMap),
       total: questions.length,
       category: category ? category.toUpperCase() : "ALL",
     });
