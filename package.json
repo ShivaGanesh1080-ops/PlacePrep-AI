@@ -9,6 +9,7 @@
     "url": "https://github.com/ShivaGanesh1080-ops/PlacePrep-AI.git"
   },
   "scripts": {
+    "postinstall": "prisma generate",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
