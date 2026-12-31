@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { base64ToDataUrl, detectImageGenerationIntent } from "@/lib/image-gen";
+import { base64ToDataUrl, detectImageGenerationIntent, sanitizeSvgMarkup } from "@/lib/image-gen";
 
 describe("copilot image generation helpers", () => {
   it("detects explicit image generation requests accurately", () => {
@@ -43,5 +43,16 @@ describe("copilot image generation helpers", () => {
     expect(base64ToDataUrl("data:image/png;base64,iVBORw0KGgo")).toBe(
       "data:image/png;base64,iVBORw0KGgo"
     );
+  });
+
+  it("strips scripts and inline event handlers from generated SVG markup", () => {
+    const dirty =
+      'Here you go: <svg viewBox="0 0 100 100"><script>alert(1)</script><rect onload="x()" width="50" height="50"/></svg>';
+    const clean = sanitizeSvgMarkup(dirty);
+
+    expect(clean).toBeTruthy();
+    expect(clean).not.toContain("<script");
+    expect(clean).not.toContain("onload=");
+    expect(clean).toContain('xmlns="http://www.w3.org/2000/svg"');
   });
 });

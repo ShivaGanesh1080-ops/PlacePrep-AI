@@ -1,3 +1,5 @@
+import { generateAIResponse } from "@/lib/gemini";
+
 const CLOUDFLARE_ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || "")
   .replace(/^["']|["']$/g, "")
   .trim();
@@ -67,7 +69,7 @@ export function detectImageGenerationIntent(rawText: string): ImageIntentResult 
 }
 
 /**
- * Detects JPEG vs PNG base64 payloads by leading magic signature so data URIs always render cleanly.
+ * Detects JPEG vs PNG/WEBP base64 payloads by leading magic signature so data URIs render cleanly.
  */
 export function base64ToDataUrl(base64Payload: string, fallbackMime = "image/png"): string {
   const clean = base64Payload.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "").trim();
@@ -76,6 +78,25 @@ export function base64ToDataUrl(base64Payload: string, fallbackMime = "image/png
   else if (clean.startsWith("iVBOR")) mime = "image/png";
   else if (clean.startsWith("UklGR")) mime = "image/webp";
   return `data:${mime};base64,${clean}`;
+}
+
+/**
+ * Extracts and sanitizes `<svg>...</svg>` markup so no script or inline event handler can exist.
+ */
+export function sanitizeSvgMarkup(raw: string): string | null {
+  const match = raw.match(/<svg[\s\S]*?<\/svg>/i);
+  if (!match) return null;
+
+  let svg = match[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript:/gi, "");
+
+  if (!/xmlns\s*=/.test(svg)) {
+    svg = svg.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return svg;
 }
 
 export interface GeneratedImageResult {
@@ -89,7 +110,7 @@ async function generateViaCloudflareFlux(prompt: string): Promise<GeneratedImage
 
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35_000);
+    const timeout = setTimeout(() => controller.abort(), 30_000);
 
     const res = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/black-forest-labs/flux-1-schnell`,
@@ -136,7 +157,7 @@ async function generateViaCloudflareSDXL(prompt: string): Promise<GeneratedImage
   for (const model of models) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 35_000);
+      const timeout = setTimeout(() => controller.abort(), 30_000);
 
       const res = await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/ai/run/${model}`,
@@ -185,16 +206,15 @@ async function generateViaCloudflareSDXL(prompt: string): Promise<GeneratedImage
 async function generateViaGeminiImage(prompt: string): Promise<GeneratedImageResult | null> {
   if (!hasValidGeminiKey()) return null;
 
-  // 1. Try Gemini native image-generation models
   const geminiImageModels = [
+    "gemini-2.5-flash-image",
     "gemini-2.0-flash-exp-image-generation",
-    "gemini-2.5-flash-image-preview",
   ];
 
   for (const model of geminiImageModels) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 35_000);
+      const timeout = setTimeout(() => controller.abort(), 30_000);
 
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`,
@@ -240,10 +260,9 @@ async function generateViaGeminiImage(prompt: string): Promise<GeneratedImageRes
     }
   }
 
-  // 2. Fallback to Imagen 3 predict endpoint if enabled on key
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35_000);
+    const timeout = setTimeout(() => controller.abort(), 30_000);
 
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(GEMINI_API_KEY)}`,
@@ -279,9 +298,65 @@ async function generateViaGeminiImage(prompt: string): Promise<GeneratedImageRes
   return null;
 }
 
+async function generateViaPollinationsFlux(prompt: string): Promise<GeneratedImageResult | null> {
+  try {
+    const seed = Math.floor(Math.random() * 1_000_000);
+    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=768&height=512&nologo=true&model=flux&seed=${seed}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25_000);
+
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || !contentType.startsWith("image/")) {
+      return null;
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 1000) return null;
+
+    return {
+      imageUrl: base64ToDataUrl(buf.toString("base64"), contentType.split(";")[0]),
+      provider: "FLUX AI Studio",
+      prompt,
+    };
+  } catch (err) {
+    console.warn("Pollinations FLUX image generation failed:", err);
+    return null;
+  }
+}
+
+async function generateViaSvgDiagramFallback(prompt: string): Promise<GeneratedImageResult | null> {
+  try {
+    const svgPrompt = `Create a clean, modern, high-contrast vector illustration or technical diagram SVG for: "${prompt}".
+Requirements:
+- Return ONLY a single complete <svg viewBox="0 0 800 500" xmlns="http://www.w3.org/2000/svg">...</svg> with no markdown fences.
+- Use clean dark/indigo/cream modern styling, crisp rounded boxes/shapes, gradients, clear labels, and arrows where helpful.
+- Keep text readable (font-family="system-ui, sans-serif") and stay strictly inside 800x500.`;
+
+    const raw = await generateAIResponse(
+      svgPrompt,
+      "You are a senior SVG technical illustrator. Output ONLY valid raw <svg>...</svg> markup with zero scripts."
+    );
+    const safeSvg = sanitizeSvgMarkup(raw);
+    if (!safeSvg) return null;
+
+    const b64 = Buffer.from(safeSvg, "utf-8").toString("base64");
+    return {
+      imageUrl: `data:image/svg+xml;base64,${b64}`,
+      provider: "Vector SVG Studio",
+      prompt,
+    };
+  } catch (err) {
+    console.warn("SVG fallback diagram generation failed:", err);
+    return null;
+  }
+}
+
 /**
- * Generates an image across Cloudflare Workers AI (FLUX.1 Schnell -> SDXL)
- * and Google Gemini Image / Imagen fallback.
+ * Generates an image across Cloudflare Workers AI (FLUX.1 Schnell -> SDXL),
+ * Google Gemini Image / Imagen, free FLUX Studio (Pollinations), and sanitized SVG fallback.
  */
 export async function generateCopilotImage(
   rawPrompt: string
@@ -298,5 +373,8 @@ export async function generateCopilotImage(
   const geminiImg = await generateViaGeminiImage(prompt);
   if (geminiImg) return geminiImg;
 
-  return null;
+  const pollinationsImg = await generateViaPollinationsFlux(prompt);
+  if (pollinationsImg) return pollinationsImg;
+
+  return generateViaSvgDiagramFallback(prompt);
 }

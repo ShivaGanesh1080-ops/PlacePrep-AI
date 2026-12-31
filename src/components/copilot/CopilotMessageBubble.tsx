@@ -191,7 +191,11 @@ export default function CopilotMessageBubble({
                   <a
                     href={message.image}
                     download={`placeprep-ai-visual-${index + 1}.${
-                      message.image.startsWith("data:image/jpeg") ? "jpg" : "png"
+                      message.image.startsWith("data:image/svg+xml")
+                        ? "svg"
+                        : message.image.startsWith("data:image/jpeg")
+                        ? "jpg"
+                        : "png"
                     }`}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors"
                   >
