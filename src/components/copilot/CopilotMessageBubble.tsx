@@ -5,6 +5,7 @@ import {
   Bot,
   Check,
   Copy,
+  Download,
   Image as ImageIcon,
   RefreshCw,
   ThumbsDown,
@@ -155,24 +156,50 @@ export default function CopilotMessageBubble({
           }`}
         >
           {message.image && (
-            <div className="mb-2">
+            <div className="mb-2.5">
               <div
-                className="relative inline-block cursor-pointer overflow-hidden rounded-xl border border-white/20 group/img"
+                className={`relative inline-block cursor-pointer overflow-hidden rounded-xl border group/img ${
+                  message.role === "assistant"
+                    ? "border-slate-200 bg-white shadow-sm"
+                    : "border-white/20"
+                }`}
                 onClick={() => message.image && onExpandImage(message.image)}
                 title="Click to zoom image"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={message.image}
-                  alt="Attached Problem Statement"
-                  className="max-h-48 sm:max-h-56 max-w-full rounded-xl object-cover hover:scale-102 transition-transform duration-200"
+                  alt={
+                    message.role === "assistant"
+                      ? "AI Generated Visual"
+                      : "Attached Problem Statement"
+                  }
+                  className={`${
+                    message.role === "assistant"
+                      ? "max-h-72 sm:max-h-96"
+                      : "max-h-48 sm:max-h-56"
+                  } max-w-full rounded-xl object-contain hover:scale-102 transition-transform duration-200`}
                 />
-                <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/img:opacity-100 flex items-center justify-center transition-opacity">
+                <div className="absolute inset-0 bg-black/30 opacity-0 group-hover/img:opacity-100 flex items-center justify-center transition-opacity pointer-events-none">
                   <span className="text-[11px] font-bold text-white bg-black/60 px-2.5 py-1 rounded-full flex items-center gap-1">
                     <ImageIcon className="w-3 h-3" /> Zoom
                   </span>
                 </div>
               </div>
+              {message.role === "assistant" && (
+                <div className="mt-1.5 flex items-center gap-2">
+                  <a
+                    href={message.image}
+                    download={`placeprep-ai-visual-${index + 1}.${
+                      message.image.startsWith("data:image/jpeg") ? "jpg" : "png"
+                    }`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200/80 transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download Image</span>
+                  </a>
+                </div>
+              )}
             </div>
           )}
 

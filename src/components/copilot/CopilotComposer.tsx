@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ArrowRight, Paperclip, Send, Sparkles, Square, X } from "lucide-react";
+import { ArrowRight, ImagePlus, Paperclip, Send, Sparkles, Square, X } from "lucide-react";
 
 interface CopilotComposerProps {
   input: string;
@@ -10,6 +10,8 @@ interface CopilotComposerProps {
   onStopGenerating: () => void;
   loading: boolean;
   streaming: boolean;
+  imageMode: boolean;
+  onToggleImageMode: () => void;
   messageCount: number;
   floatingSuggestions: string[];
   onDismissSuggestions: () => void;
@@ -28,6 +30,8 @@ export default function CopilotComposer({
   onStopGenerating,
   loading,
   streaming,
+  imageMode,
+  onToggleImageMode,
   messageCount,
   floatingSuggestions,
   onDismissSuggestions,
@@ -136,6 +140,24 @@ export default function CopilotComposer({
             <Paperclip className="w-4 h-4" />
           </button>
 
+          <button
+            type="button"
+            onClick={onToggleImageMode}
+            className={`h-9 px-2 sm:px-2.5 rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer shrink-0 text-xs font-medium ${
+              imageMode
+                ? "bg-violet-100 text-violet-700 border border-violet-300"
+                : "text-slate-500 hover:text-slate-800 hover:bg-slate-200/60"
+            }`}
+            title={
+              imageMode
+                ? "Image generation active (click to switch back to chat)"
+                : "Generate AI image or visual diagram"
+            }
+          >
+            <ImagePlus className="w-4 h-4" />
+            <span className="hidden sm:inline text-[11px]">Image</span>
+          </button>
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -148,7 +170,11 @@ export default function CopilotComposer({
                 onSend();
               }
             }}
-            placeholder="Ask DSA, OS, or interview doubt..."
+            placeholder={
+              imageMode
+                ? "Describe an image or diagram to generate..."
+                : "Ask DSA, OS, or interview doubt..."
+            }
             disabled={loading}
             className="flex-1 min-w-0 py-1.5 px-1.5 bg-transparent border-0 text-base sm:text-sm focus:outline-none focus:ring-0 disabled:opacity-50 text-slate-900 placeholder:text-slate-400 resize-none max-h-40 overflow-hidden leading-6"
           />

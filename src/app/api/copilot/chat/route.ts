@@ -9,6 +9,10 @@ import {
 } from "@/lib/gemini";
 import { buildStudentContext } from "@/lib/student-context";
 import { checkRateLimit, rateLimitErrorResponse } from "@/lib/rate-limit";
+import {
+  detectImageGenerationIntent,
+  generateCopilotImage,
+} from "@/lib/image-gen";
 
 export const dynamic = "force-dynamic";
 
@@ -144,7 +148,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const { messages, conversationId, stream: wantStream } = await req.json();
+    const { messages, conversationId, stream: wantStream, mode } = await req.json();
 
     if (!Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "Messages array required" }, { status: 400 });
@@ -153,6 +157,9 @@ export async function POST(req: Request) {
     const lastUserMessage = messages[messages.length - 1];
     const userContent = lastUserMessage?.content || "";
     const userImage = lastUserMessage?.image || null;
+    const imageIntent = detectImageGenerationIntent(userContent);
+    const shouldGenerateImage =
+      mode === "image" || (!userImage && imageIntent.isImageRequest);
 
     // 1. Resolve logged-in DB user & personalized placement context
     const dbUser = await getAuthenticatedDbUser();
@@ -202,14 +209,15 @@ export async function POST(req: Request) {
       }
     }
 
-    const persistAssistantReply = async (content: string) => {
-      if (dbUser && conversation && content.trim()) {
+    const persistAssistantReply = async (content: string, imageUrl?: string) => {
+      if (dbUser && conversation && (content.trim() || imageUrl)) {
         try {
           await prisma.chatMessage.create({
             data: {
               conversationId: conversation.id,
               role: "assistant",
               content,
+              imageUrl: imageUrl || null,
             },
           });
 
@@ -222,6 +230,67 @@ export async function POST(req: Request) {
         }
       }
     };
+
+    // 2B. AI Image Generation mode (explicit Image toggle or natural prompt like "generate an image of...")
+    if (shouldGenerateImage) {
+      const imgRate = checkRateLimit(`copilot-img:${session.user.id || session.user.email}`, 10, 60_000);
+      if (!imgRate.allowed) {
+        return rateLimitErrorResponse(
+          imgRate.retryAfterSec,
+          `Image generation rate limit reached (max 10/min). Retry in ${imgRate.retryAfterSec}s.`
+        );
+      }
+
+      const imagePrompt = imageIntent.cleanPrompt || userContent.trim();
+      const generated = await generateCopilotImage(imagePrompt);
+      const replyText = generated
+        ? `Generated image for **"${generated.prompt}"** *(${generated.provider})*.\n\n<<<SUGGESTIONS>>>\n- Generate a cleaner minimalist variation\n- Explain the concept illustrated in this image\n- Ask a placement interview question on this topic\n<<<END_SUGGESTIONS>>>`
+        : "I couldn't generate an image right now because none of the configured image models (Cloudflare Workers AI FLUX.1 Schnell / SDXL or Gemini Image) returned an image. Verify that your `CLOUDFLARE_API_TOKEN` has Workers AI permissions or your `GEMINI_API_KEY` supports image generation.";
+
+      await persistAssistantReply(replyText, generated?.imageUrl);
+
+      if (wantStream) {
+        const encoder = new TextEncoder();
+        const convId = conversation?.id || null;
+        const sseStream = new ReadableStream({
+          start(controller) {
+            const sendEvent = (event: string, data: unknown) => {
+              controller.enqueue(
+                encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
+              );
+            };
+            sendEvent("meta", { conversationId: convId });
+            if (generated?.imageUrl) {
+              sendEvent("image", {
+                imageUrl: generated.imageUrl,
+                provider: generated.provider,
+              });
+            }
+            sendEvent("delta", { text: replyText });
+            sendEvent("done", {
+              response: replyText,
+              imageUrl: generated?.imageUrl || null,
+              conversationId: convId,
+            });
+            controller.close();
+          },
+        });
+
+        return new Response(sseStream, {
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+          },
+        });
+      }
+
+      return NextResponse.json({
+        response: replyText,
+        imageUrl: generated?.imageUrl || null,
+        conversationId: conversation?.id || null,
+      });
+    }
 
     // 3A. Streaming SSE mode
     if (wantStream) {

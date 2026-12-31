@@ -47,6 +47,8 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
   const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
   const [thinkingIdx, setThinkingIdx] = useState(0);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [imageMode, setImageMode] = useState(false);
+  const [generatingImage, setGeneratingImage] = useState(false);
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
   const [expandedImage, setExpandedImage] = useState<string | null>(null);
   const [speakingIdx, setSpeakingIdx] = useState<number | null>(null);
@@ -333,9 +335,12 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
     };
 
     const updatedMessages = [...messages, userMsg];
+    const useImageMode = imageMode && !attachedImage;
     setMessages(updatedMessages);
     setInput("");
     setAttachedImage(null);
+    setImageMode(false);
+    setGeneratingImage(useImageMode);
     setFloatingSuggestions([]);
     setSuggestionsDismissed(false);
     setThinkingIdx(0);
@@ -364,6 +369,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
         body: JSON.stringify({
           conversationId: currentConversationId,
           stream: true,
+          mode: useImageMode ? "image" : "chat",
           messages: updatedMessages.map((m) => ({
             role: m.role,
             content: m.content,
@@ -379,6 +385,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
         const decoder = new TextDecoder();
         let buffer = "";
         let accumulated = "";
+        let generatedImgUrl: string | undefined;
         let assistantAdded = false;
         let receivedConvId: string | null = null;
 
@@ -395,6 +402,26 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
             const payload = JSON.parse(dataStr);
             if (eventType === "meta" && payload.conversationId) {
               receivedConvId = payload.conversationId;
+            } else if (eventType === "image" && payload.imageUrl) {
+              generatedImgUrl = String(payload.imageUrl);
+              if (!assistantAdded) {
+                assistantAdded = true;
+                setStreaming(true);
+                setMessages((prev) => [
+                  ...prev,
+                  { role: "assistant", content: accumulated, image: generatedImgUrl },
+                ]);
+              } else {
+                setMessages((prev) => {
+                  const copy = [...prev];
+                  copy[copy.length - 1] = {
+                    role: "assistant",
+                    content: accumulated,
+                    image: generatedImgUrl,
+                  };
+                  return copy;
+                });
+              }
             } else if (
               eventType === "delta" &&
               payload.text !== undefined &&
@@ -408,17 +435,22 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
                 setStreaming(true);
                 setMessages((prev) => [
                   ...prev,
-                  { role: "assistant", content: nextContent },
+                  { role: "assistant", content: nextContent, image: generatedImgUrl },
                 ]);
               } else {
                 setMessages((prev) => {
                   const copy = [...prev];
-                  copy[copy.length - 1] = { role: "assistant", content: nextContent };
+                  copy[copy.length - 1] = {
+                    role: "assistant",
+                    content: nextContent,
+                    image: generatedImgUrl ?? copy[copy.length - 1]?.image,
+                  };
                   return copy;
                 });
               }
             } else if (eventType === "done") {
               if (payload.conversationId) receivedConvId = payload.conversationId;
+              if (payload.imageUrl) generatedImgUrl = String(payload.imageUrl);
               if (
                 payload.response !== undefined &&
                 payload.response !== null &&
@@ -430,7 +462,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
                   assistantAdded = true;
                   setMessages((prev) => [
                     ...prev,
-                    { role: "assistant", content: finalContent },
+                    { role: "assistant", content: finalContent, image: generatedImgUrl },
                   ]);
                 } else {
                   setMessages((prev) => {
@@ -438,6 +470,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
                     copy[copy.length - 1] = {
                       role: "assistant",
                       content: finalContent,
+                      image: generatedImgUrl ?? copy[copy.length - 1]?.image,
                     };
                     return copy;
                   });
@@ -471,7 +504,11 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
         const data = await res.json();
         setMessages((prev) => [
           ...prev,
-          { role: "assistant", content: data.response },
+          {
+            role: "assistant",
+            content: data.response,
+            image: data.imageUrl || undefined,
+          },
         ]);
         await refreshConversationsIfNew(data.conversationId);
       } else {
@@ -503,6 +540,7 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
       abortControllerRef.current = null;
       setLoading(false);
       setStreaming(false);
+      setGeneratingImage(false);
     }
   }
 
@@ -773,7 +811,9 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-600"></span>
                     </span>
                     <span className="font-medium animate-pulse text-[11px] sm:text-xs">
-                      {THINKING_STEPS[thinkingIdx % THINKING_STEPS.length]}
+                      {generatingImage
+                        ? "Generating AI visual via FLUX / Gemini..."
+                        : THINKING_STEPS[thinkingIdx % THINKING_STEPS.length]}
                     </span>
                   </div>
                 </div>
@@ -791,6 +831,8 @@ function CopilotWorkspace({ initialQuery }: { initialQuery: string }) {
           onStopGenerating={handleStopGenerating}
           loading={loading}
           streaming={streaming}
+          imageMode={imageMode}
+          onToggleImageMode={() => setImageMode((prev) => !prev)}
           messageCount={messages.length}
           floatingSuggestions={floatingSuggestions}
           onDismissSuggestions={() => {
